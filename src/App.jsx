@@ -149,7 +149,7 @@ const DB_FIELDS = [
   "is_archived",
   "fee",
   "nps_promoters","nps_passives","nps_detractors","nps_total",
-  "fee_per_session","fee_ood",
+  "fee_per_session","fee_ood","fee_next","fee_next_nonres","fee_contractual","fee_note",
   "pricing_decision","pricing_target_fee","pricing_rationale","pricing_notes","pricing_subsidy","pricing_subsidy_amount",
   "is_umbrella","budget_mode","sub_programs","clubhouse_alloc","clubhouse_alloc_act",
   "ant_clubhouse_fee","act_clubhouse_fee",
@@ -166,6 +166,7 @@ function cleanForDB(p) {
 // ─── Calculations ─────────────────────────────────────────────────────────────
 // FY Config lookup — populated from Supabase fy_config table on load
 let _fyConfig = {};
+let _loadedOnce = false;   // set after the first successful fetch so refreshes never unmount the page
 // mode "current" = the rates every screen uses today.
 // mode "proposed" = the side by side preview a manager can turn on in Formula Config;
 // each proposed value falls back to the current one when blank.
@@ -2697,18 +2698,25 @@ function ManagerDashboard({programs,staffName,onEdit,onAddProgram}) {
       {/* Capital Improvement Fund Panel */}
       {kpis.some(p=>p.hasActuals)&&(()=>{
         const capYears=["all",...[...new Set(kpis.filter(p=>p.hasActuals).map(p=>toFY(p.year)))].sort().reverse()];
-        const capKpis=capitalYear==="all"?kpis.filter(p=>p.hasActuals):kpis.filter(p=>p.hasActuals&&toFY(p.year)===capitalYear);
+        // Only programs with both revenue and a cost count: a program with revenue
+        // entered and no costs would otherwise show its whole revenue as "surplus".
+        const withCost=kpis.filter(p=>p.hasActuals&&p.totalCost>0&&p.revenue>0);
+        const capKpis=capitalYear==="all"?withCost:withCost.filter(p=>toFY(p.year)===capitalYear);
+        const skipped=(capitalYear==="all"?kpis.filter(p=>p.hasActuals):kpis.filter(p=>p.hasActuals&&toFY(p.year)===capitalYear)).length-capKpis.length;
         const surplusProgs=[...capKpis].filter(p=>p.profitLoss>0).sort((a,b)=>b.profitLoss-a.profitLoss);
         const deficitProgs=capKpis.filter(p=>p.profitLoss<0);
-        const netPL=surplusProgs.reduce((a,p)=>a+p.profitLoss,0)-Math.abs(deficitProgs.reduce((a,p)=>a+p.profitLoss,0));
+        const netPL=capKpis.reduce((a,p)=>a+p.profitLoss,0);
         const suggested=Math.max(0,Math.round(netPL*(capitalPct/100)));
         const maxBar=surplusProgs.length>0?surplusProgs[0].profitLoss:1;
+        // The other way to fund renewal: the infrastructure reinvestment charge in Formula Config (facility hours × $/hr)
+        const capCharge=capKpis.reduce((a,p)=>a+(calcCR(p,"act_").capital||0),0);
+        const capRateYears=[...new Set(capKpis.map(p=>getFyConfig(p.year).capitalRate).filter(r=>r>0))];
         return(
           <div className="bg-white p-5" style={{borderRadius:"4px",border:"1px solid rgba(92,70,43,0.09)"}}>
             <div className="flex items-start justify-between flex-wrap gap-3 mb-4">
               <div>
                 <div className="text-xs font-bold uppercase" style={{letterSpacing:"0.12em",color:"#5C462B"}}>Capital Improvement Fund</div>
-                <div className="text-xs mt-0.5" style={{color:"#A09080"}}>NRPA best practice: allocate a % of net program surplus toward capital reserve</div>
+                <div className="text-xs mt-0.5" style={{color:"#A09080"}}>What a share of net program surplus (revenue less full cost) would set aside for building renewal.  Programs with revenue but no cost entered are left out{skipped>0?` (${skipped} skipped)`:""}.</div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs" style={{color:"#A09080"}}>Rate:</span>
@@ -2757,13 +2765,16 @@ function ManagerDashboard({programs,staffName,onEdit,onAddProgram}) {
                     <div className="text-xs font-mono w-16 text-right" style={{color:"#A09080"}}>{dollar(Math.round(p.profitLoss*(capitalPct/100)))}</div>
                   </div>
                 ))}
-                <div className="rounded px-3 py-2.5 text-xs" style={{background:"rgba(0,169,206,0.05)",border:"1px solid rgba(0,169,206,0.15)",color:"#5C462B"}}>
-                  <span className="font-bold">NRPA recommendation:</span> A {capitalPct}% rate generates <span className="font-bold" style={{color:"#00A9CE"}}>{dollar(suggested)}</span> toward capital reserve (CAPRA 6.2).
+                <div className="rounded px-3 py-2.5 text-xs space-y-1" style={{background:"rgba(0,169,206,0.05)",border:"1px solid rgba(0,169,206,0.15)",color:"#5C462B"}}>
+                  <div>Setting aside <b>{capitalPct}%</b> of the {dollar(Math.round(netPL))} net surplus gives <span className="font-bold" style={{color:"#00A9CE"}}>{dollar(suggested)}</span> for capital.  The rate is a district choice; nothing here is written to the budget.</div>
+                  {capRateYears.length>0
+                    ?<div>Compare: the infrastructure reinvestment charge in Formula Config (${capRateYears.join("/")} per facility hour) would build <b>{dollar(Math.round(capCharge))}</b> into program costs for these programs instead.</div>
+                    :<div>The other route is the infrastructure reinvestment charge in Formula Config: a set aside per facility hour built into each program's cost and fee rather than taken from surplus after the fact.  It is off (0) today.</div>}
                 </div>
               </div>
             ):(
               <div className="rounded px-3 py-2.5 text-xs" style={{background:"#FDF0E6",border:"1px solid rgba(227,82,5,0.2)",color:"#A33900"}}>
-                Portfolio net deficit. Capital targets apply when portfolio achieves net surplus.
+                These programs run at a net deficit after full cost, so there is no surplus to set aside.  The infrastructure reinvestment charge in Formula Config is the route that still works when results are below cost.
               </div>
             )}
           </div>
@@ -3404,7 +3415,7 @@ function SubProgramTracker({programs,onChange,umbrellaRevenue,umbrellaCost}){
 }
 
 
-function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndStay,onDelete,onArchive,onDuplicate,onCancel,onOpenReviews,saving}) {
+function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndStay,onDelete,onArchive,onDuplicate,onCancel,onOpenReviews,onBackToReview=null,saving}) {
   const [p,setP]             = useState(()=> initial ? {...cleanForDB(initial), decision_log: initial.decision_log||[], other1_label: initial.other1_label||"Other Direct Costs", other2_label: initial.other2_label||"Other Direct Costs 2"} : newProgram(staffName));
   const set                  = k => v => setP(prev=>({...prev,[k]:v}));
   const [sec,setSec]         = useState("info");
@@ -3567,9 +3578,15 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
             {p.area&&<span className="text-xs text-slate-400">·</span>}
             {p.area&&<span className="text-xs text-slate-700">{p.area}</span>}
             {p.season&&p.year&&<><span className="text-xs text-slate-400">·</span><span className="text-xs text-slate-700">{p.season} FY {toFY(p.year)}</span></>}
+            {onBackToReview&&(
+              <button type="button" onClick={onBackToReview}
+                className="ml-auto text-xs font-bold px-2.5 py-1 rounded shrink-0"
+                style={{background:"#007A99",color:"#fff",border:"1px solid #007A99"}}
+                title="Go back to the review you were on, exactly where you left it">← Back to review</button>
+            )}
             {onOpenReviews&&(
               <button type="button" onClick={()=>onOpenReviews(p)}
-                className="ml-auto text-xs font-bold px-2.5 py-1 rounded shrink-0"
+                className={(onBackToReview?"":"ml-auto ")+"text-xs font-bold px-2.5 py-1 rounded shrink-0"}
                 style={{background:"#E6F6FB",color:"#007A99",border:"1px solid rgba(0,169,206,0.35)"}}
                 title="See past reviews for this program or start a new one">📋 Program Reviews →</button>
             )}
@@ -3996,9 +4013,15 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                           <div>
                             <div className="text-xs font-bold font-semibold mb-0.5">Suggested Fee</div>
                             <div className="text-lg font-bold text-amber-800">{dollar(Math.ceil(sugFee))}/person</div>
-                            <div className="text-xs ">vs current {dollar(Math.round(currentFee||0))}/person · same rule as the Fee Report</div>
+                            <div className="text-xs ">vs current {dollar(Math.round(currentFee||0))}/person · same rule as the Master Fee Report</div>
                           </div>
                         )}
+                      </div>
+                    )}
+                    {p.fee_next!=null&&p.fee_next!==""&&(
+                      <div className="px-4 py-2 text-xs border-t flex items-center gap-2 flex-wrap" style={{borderColor:"#D6E8B0",background:"#F7FBEE",color:"#4A6B00"}}>
+                        <span className="font-bold">Decided for FY {nextFY(toFY(p.year))}:</span> {dollar(parseFloat(p.fee_next))}{p.fee_next_nonres?` / ${dollar(parseFloat(p.fee_next_nonres))} out of district`:""}{p.fee_contractual?" · contractual":""}{p.fee_note?` · "${p.fee_note}"`:""}
+                        <span style={{color:"#8A7A6A"}}>(set on the Master Fee Report; it becomes the fee when this program is copied to that year)</span>
                       </div>
                     )}
                     {!onTarget&&gap>0&&sugFee!=null&&(
@@ -5458,6 +5481,13 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
           <div className="rounded-lg  border border-amber-100 px-4 py-3 text-xs font-bold">
             <span className="font-bold">Quick Review</span> — fill in what you know and hit Next to auto-save. You can come back and add more detail anytime.
           </div>
+          {matchedProgram&&onOpenProgram&&(
+            <div className="flex items-center gap-2 flex-wrap rounded px-3 py-2 text-xs" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.12)"}}>
+              <span className="font-bold text-slate-800">{matchedProgram.name}</span>
+              <span className="text-slate-500">{[matchedProgram.season,`FY ${toFY(matchedProgram.year)}`].filter(Boolean).join(" · ")}</span>
+              <button type="button" onClick={()=>onOpenProgram(matchedProgram)} className="ml-auto font-bold px-2.5 py-1 rounded shrink-0" style={{background:"#E6F6FB",color:"#007A99",border:"1px solid rgba(0,169,206,0.35)",cursor:"pointer"}}>Open program →</button>
+            </div>
+          )}
           {/* Program Info */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
@@ -5530,6 +5560,15 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
 
       {reviewMode==="full"&&<div className="bg-white rounded border border-slate-100 shadow-sm p-6 space-y-5">
 
+        {/* Program strip: which program this review is about, with a way to open it from any step */}
+        {matchedProgram&&activeStep>0&&(
+          <div className="flex items-center gap-2 flex-wrap rounded px-3 py-2 text-xs" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.12)"}}>
+            <span className="font-bold text-slate-800">{matchedProgram.name}</span>
+            <span className="text-slate-500">{[matchedProgram.season,`FY ${toFY(matchedProgram.year)}`,matchedProgram.staff_name].filter(Boolean).join(" · ")}</span>
+            {onOpenProgram&&<button type="button" onClick={()=>onOpenProgram(matchedProgram)} className="ml-auto font-bold px-2.5 py-1 rounded shrink-0" style={{background:"#E6F6FB",color:"#007A99",border:"1px solid rgba(0,169,206,0.35)",cursor:"pointer"}} title="Open the program record.  Your review stays where it is; use Back to review to return.">Open program →</button>}
+          </div>
+        )}
+
         {/* ── STEP 0: Program Info ── */}
         {activeStep===0&&(
           <>
@@ -5565,7 +5604,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
                       <span>Total Program Cost: <b>{dollar(Math.round(actCR.total))}</b></span>
                       {src.act_enrollment>0&&<span>Enrolled: <b>{src.act_enrollment}/{src.act_capacity||"—"}</b></span>}
                       {!form.is_quarterly&&<span className="text-blue-500">All fields pre-filled ↓</span>}
-                      {onOpenProgram&&<button type="button" onClick={()=>onOpenProgram(matchedProgram)} className="font-bold underline" style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}}>Open program →</button>}
+                      {onOpenProgram&&<button type="button" onClick={()=>onOpenProgram(matchedProgram)} className="font-bold underline" style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}} title="Open the program record.  Your review stays where it is; use Back to review to return.">Open program →</button>}
                     </div>
                     {usedSessions&&<div className="text-blue-600">Umbrella program with no actuals of its own — numbers above are rolled up from its individual classes/sessions.</div>}
                     {noActuals&&<div className="font-semibold" style={{color:"#8A5E00"}}>⚠ This record has no actuals entered yet.  Revenue and cost below will be blank until the Actuals tab is filled in on the program.</div>}
@@ -5905,8 +5944,14 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
               if(!below&&["Continue","Expand"].includes(form.decision)) return null;
               const selected=new Set((form.gap_actions||"").split(",").filter(Boolean));
               if(!form._showGap&&selected.size===0) return (
-                <button type="button" onClick={()=>s("_showGap",true)} className="text-xs font-bold" style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}}>
-                  {below?`+ Below the ${tgt.label} target — show gap actions`:"+ Show gap actions"}
+                <button type="button" onClick={()=>s("_showGap",true)} className="w-full text-left rounded-lg px-4 py-3 flex items-center gap-3"
+                  style={{background:below?"#FBF4E6":"#E6F6FB",border:`1px solid ${below?"rgba(138,94,0,0.35)":"rgba(0,169,206,0.35)"}`,borderLeft:`4px solid ${below?"#E35205":"#00A9CE"}`,cursor:"pointer"}}>
+                  <span className="text-lg">{below?"⚠":"🧭"}</span>
+                  <span className="flex-1">
+                    <span className="block text-sm font-bold" style={{color:below?"#8A5E00":"#007A99"}}>{below?`Below the ${tgt.label} target: pick the gap actions this review commits to`:"Gap actions: what will change to get this program where it needs to be"}</span>
+                    <span className="block text-xs text-slate-600">{below?`Cost recovery is ${form.cost_recovery||0}%.  `:""}Six steps in the order the 110% process tries them.  Click to open and check the ones you will do.</span>
+                  </span>
+                  <span className="text-xs font-bold px-2.5 py-1 rounded text-white" style={{background:below?"#E35205":"#00A9CE"}}>Open ▸</span>
                 </button>
               );
               return (
@@ -6664,111 +6709,134 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
   );
 }
 
-function FeeReportTab({programs, onOpenProgram}) {
+// Small inline input that keeps its own text while you type and saves on blur
+// or Enter.  Module level so the row never remounts it mid keystroke.
+function FeeInline({value,onSave,placeholder="",width=64,money=true,text=false,title}){
+  const [v,setV]=useState(value==null?"":String(value));
+  const [focus,setFocus]=useState(false);
+  useEffect(()=>{ if(!focus) setV(value==null?"":String(value)); },[value,focus]);
+  const commit=()=>{ setFocus(false); const t=v.trim(); if(text){ if(t!==(value||"")) onSave(t); return; } const n=t===""?null:parseFloat(t); if(t!==""&&isNaN(n)) { setV(value==null?"":String(value)); return; } if(n!==(value==null?null:parseFloat(value))) onSave(n); };
+  return (
+    <span style={{display:"inline-flex",alignItems:"center",gap:2}} title={title}>
+      {money&&!text&&<span style={{color:"#A09080",fontSize:"11px"}}>$</span>}
+      <input type={text?"text":"number"} min={text?undefined:0} step={text?undefined:"0.01"} value={v} placeholder={placeholder}
+        onFocus={()=>setFocus(true)} onChange={e=>setV(e.target.value)} onBlur={commit}
+        onKeyDown={e=>{ if(e.key==="Enter") e.target.blur(); if(e.key==="Escape"){ setV(value==null?"":String(value)); e.target.blur(); } }}
+        style={{width,fontSize:"12px",fontFamily:text?"inherit":"monospace",border:"1px solid rgba(92,70,43,0.22)",borderRadius:"3px",padding:"2px 4px",outline:"none",background:"#fff"}}/>
+    </span>
+  );
+}
+
+function nextFY(fy){ const m=/^(\d{2})-(\d{2})$/.exec(fy||""); if(!m) return ""; const a=parseInt(m[1])+1, b=parseInt(m[2])+1; return `${String(a).padStart(2,"0")}-${String(b).padStart(2,"0")}`; }
+function priorFY(fy){ const m=/^(\d{2})-(\d{2})$/.exec(fy||""); if(!m) return ""; const a=parseInt(m[1])-1, b=parseInt(m[2])-1; return `${String(a).padStart(2,"0")}-${String(b).padStart(2,"0")}`; }
+// "$25/$31" the way the district's Master Fee Report writes resident / out of district
+function feePair(r,nr){ const f=n=>n==null||n===""||isNaN(parseFloat(n))?null:"$"+(Math.round(parseFloat(n)*100)/100).toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:2}); const a=f(r), b=f(nr); if(!a&&!b) return ""; if(a&&b) return `${a}/${b}`; return a||b; }
+
+function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   const [filterArea, setFilterArea] = useState("All");
   const [filterCat,  setFilterCat]  = useState("All");
-  const [filterFlag, setFilterFlag] = useState("All");   // All | needs-attention | clean
+  const [filterFlag, setFilterFlag] = useState("All");   // All | needs-attention | clean | undecided | decided | raise
+  const [groupBy,    setGroupBy]    = useState("area");  // area | category | none
   const [sortCol,    setSortCol]    = useState("name");
   const [sortDir,    setSortDir]    = useState("asc");
-  const [editingFee, setEditingFee] = useState(null);   // program id being edited
-  const [feeInput,   setFeeInput]   = useState("");     // raw input string
-  const [savingFee,  setSavingFee]  = useState(null);   // id currently saving
-  const [feeOverrides, setFeeOverrides] = useState({}); // {id: number} local overrides after save
-  const [expanded,   setExpanded]   = useState(null);   // program id with the math panel open
-  const [fySel,      setFySel]      = useState("");     // "" = auto detect
+  const [ov,         setOv]         = useState({});      // {id: {fee, fee_ood, fee_next, fee_next_nonres, fee_contractual, fee_note}} saved overrides
+  const [saving,     setSaving]     = useState(null);
+  const [expanded,   setExpanded]   = useState(null);
+  const [fySel,      setFySel]      = useState("");
+  const [msg,        setMsg]        = useState("");
+  const [confirmFill,setConfirmFill]= useState(false);
+  const flash=t=>{ setMsg(t); setTimeout(()=>setMsg(""),3500); };
 
-  async function saveFee(id) {
-    const val = parseFloat(feeInput);
-    if (isNaN(val) || val < 0) { setEditingFee(null); return; }
-    setSavingFee(id);
-    const {error} = await supabase.from("programs").update({fee: val}).eq("id", id);
-    setSavingFee(null);
-    setEditingFee(null);
-    if (!error) setFeeOverrides(prev=>({...prev,[id]:val}));
+  async function savePatch(id, patch) {
+    setSaving(id);
+    const {error} = await supabase.from("programs").update(patch).eq("id", id);
+    setSaving(null);
+    if (error) { flash("Save failed: "+error.message); return false; }
+    setOv(prev=>({...prev,[id]:{...(prev[id]||{}),...patch}}));
+    return true;
   }
 
-  // Every FY that has active programs, newest first
   const fyOptions = useMemo(()=>{
     const fys = [...new Set(programs.filter(p=>!p.is_archived&&!p.is_deleted).map(p=>toFY(p.year)).filter(Boolean))];
     return fys.sort().reverse();
   },[programs]);
-
-  // Default: most recent FY that has at least some actuals entered
   const detectedFY = useMemo(()=>{
-    const fys = programs
-      .filter(p=>!p.is_archived&&!p.is_deleted)
+    const fys = programs.filter(p=>!p.is_archived&&!p.is_deleted)
       .filter(p=>{const c=calcCR(p,"act_");return c.revenue>0&&c.enrollment>0;})
-      .map(p=>toFY(p.year))
-      .filter(Boolean);
+      .map(p=>toFY(p.year)).filter(Boolean);
     if (!fys.length) return fyOptions[0]||null;
     return fys.sort().reverse()[0];
   },[programs,fyOptions]);
   const currentFY = fySel||detectedFY;
+  const nxt = nextFY(currentFY);
 
-  // All non-archived, non-deleted programs in the selected FY — including those with no actuals yet
-  const activeProgs = useMemo(()=>
-    programs.filter(p=>
-      !p.is_archived && !p.is_deleted &&
-      toFY(p.year)===currentFY
-    ),
-  [programs, currentFY]);
-
+  const activeProgs = useMemo(()=>programs.filter(p=>!p.is_archived&&!p.is_deleted&&toFY(p.year)===currentFY),[programs,currentFY]);
   const areas = useMemo(()=>[...new Set(activeProgs.map(p=>p.area).filter(Boolean))].sort(),[activeProgs]);
   const cats  = useMemo(()=>[...new Set(activeProgs.map(p=>p.service_category).filter(Boolean))].sort(),[activeProgs]);
 
+  const built = useMemo(()=>activeProgs.map(p0=>{
+    const p = {...p0, ...(ov[p0.id]||{})};
+    const cr         = calcCR(p,"act_");
+    const hasActuals = cr.enrollment>0 && cr.total>0;
+    const revPerPart = cr.enrollment>0 ? cr.revenue/cr.enrollment : null;
+    const crPct      = cr.crPct;
+    const target     = getCRTarget(p);
+    const currentFee = parseFloat(p.fee)||0;
+    const currentOOD = parseFloat(p.fee_ood)||0;
+    const {fee:suggestedFee, reason:sugReason} = hasActuals ? calcSuggestedFee(crPct, target, cr, currentFee) : {fee:null, reason:"no-data"};
+    const feeBase    = currentFee>0 ? currentFee : revPerPart;
+    const dollarChange = (suggestedFee!=null && feeBase!=null && feeBase>0) ? suggestedFee - feeBase : null;
+    const flags      = hasActuals ? feeRowFlags(p, cr, revPerPart, currentFee) : [];
+    const warnCount  = flags.filter(f=>f.warn).length;
+    const propCR     = hasActuals && getFyConfig(p.year).compareEnabled ? calcCR(p,"act_","proposed").crPct : null;
+    const feeNext    = p.fee_next==null||p.fee_next===""?null:parseFloat(p.fee_next);
+    const feeNextOOD = p.fee_next_nonres==null||p.fee_next_nonres===""?null:parseFloat(p.fee_next_nonres);
+    const decided    = feeNext!=null;
+    // Revenue effect of the decision, at this year's enrollment, against this year's fee (or rev/part when no fee)
+    const impact     = decided && feeBase!=null && feeBase>0 && cr.enrollment>0 ? (feeNext-feeBase)*cr.enrollment : null;
+    const nextCR     = decided && hasActuals && cr.total>0 ? (feeNext*cr.enrollment + (cr.revenue - (feeBase||0)*cr.enrollment)) / (cr.total*1.03) : null;  // next year cost +3%
+    return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, sugReason, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, contractual:!!p.fee_contractual, note:p.fee_note||""};
+  }),[activeProgs, ov]);
+
   const rows = useMemo(()=>{
-    let list = activeProgs;
-    if (filterArea !== "All") list = list.filter(p=>p.area===filterArea);
-    if (filterCat  !== "All") list = list.filter(p=>p.service_category===filterCat);
-    const built = list.map(p=>{
-      const cr         = calcCR(p,"act_");
-      const hasActuals = cr.enrollment>0 && cr.total>0;
-      const revPerPart = cr.enrollment>0 ? cr.revenue/cr.enrollment : null;
-      const crPct      = cr.crPct;
-      const target     = getCRTarget(p);
-      const enteredFee = feeOverrides[p.id] != null ? feeOverrides[p.id] : (parseFloat(p.fee)||0);
-      const currentFee = enteredFee;
-      const {fee:suggestedFee, reason:sugReason} = hasActuals
-        ? calcSuggestedFee(crPct, target, cr, currentFee)
-        : {fee:null, reason:"no-data"};
-      // $ change is measured against the entered fee, or revenue per participant when no fee is set
-      const feeBase    = currentFee>0 ? currentFee : revPerPart;
-      const dollarChange = (suggestedFee!=null && feeBase!=null && feeBase>0) ? suggestedFee - feeBase : null;
-      const flags      = hasActuals ? feeRowFlags(p, cr, revPerPart, currentFee) : [];
-      const warnCount  = flags.filter(f=>f.warn).length;
-      const propCR     = hasActuals && getFyConfig(p.year).compareEnabled ? calcCR(p,"act_","proposed").crPct : null;
-      return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, feeBase, suggestedFee, sugReason, dollarChange, flags, warnCount, propCR};
-    });
-    const filtered = filterFlag==="needs-attention" ? built.filter(r=>r.warnCount>0)
-                   : filterFlag==="clean"           ? built.filter(r=>r.hasActuals&&r.warnCount===0)
-                   : built;
-    return filtered.sort((a,b)=>{
+    let list = built;
+    if (filterArea !== "All") list = list.filter(r=>r.p.area===filterArea);
+    if (filterCat  !== "All") list = list.filter(r=>r.p.service_category===filterCat);
+    if (filterFlag==="needs-attention") list = list.filter(r=>r.warnCount>0);
+    else if (filterFlag==="clean")      list = list.filter(r=>r.hasActuals&&r.warnCount===0);
+    else if (filterFlag==="undecided")  list = list.filter(r=>!r.decided);
+    else if (filterFlag==="decided")    list = list.filter(r=>r.decided);
+    else if (filterFlag==="raise")      list = list.filter(r=>r.sugReason==="below-floor");
+    const sorted=[...list].sort((a,b)=>{
       let va=0,vb=0;
       if      (sortCol==="name")        {va=a.p.name||"";     vb=b.p.name||"";}
-      else if (sortCol==="area")        {va=a.p.area||"";     vb=b.p.area||"";}
       else if (sortCol==="currentFee")  {va=a.currentFee;     vb=b.currentFee;}
       else if (sortCol==="revPerPart")  {va=a.revPerPart??-1; vb=b.revPerPart??-1;}
       else if (sortCol==="cr")          {va=a.crPct;          vb=b.crPct;}
       else if (sortCol==="suggested")   {va=a.suggestedFee??-1;vb=b.suggestedFee??-1;}
-      else if (sortCol==="dollarChange"){va=a.dollarChange??-9999;vb=b.dollarChange??-9999;}
+      else if (sortCol==="next")        {va=a.feeNext??-1;    vb=b.feeNext??-1;}
+      else if (sortCol==="impact")      {va=a.impact??-9e9;   vb=b.impact??-9e9;}
       if (typeof va==="string") return sortDir==="asc"?va.localeCompare(vb):vb.localeCompare(va);
       return sortDir==="asc"?va-vb:vb-va;
     });
-  },[activeProgs,filterArea,filterCat,filterFlag,sortCol,sortDir,feeOverrides]);
+    if (groupBy==="none") return sorted;
+    const key=r=>groupBy==="area"?(r.p.area||"No area"):(r.p.service_category||"No category");
+    return [...sorted].sort((a,b)=>key(a).localeCompare(key(b)));
+  },[built,filterArea,filterCat,filterFlag,sortCol,sortDir,groupBy]);
+  const groupKey=r=>groupBy==="area"?(r.p.area||"No area"):groupBy==="category"?(r.p.service_category||"No category"):"";
 
-  function toggleSort(col) {
-    if (sortCol===col) setSortDir(d=>d==="asc"?"desc":"asc");
-    else {setSortCol(col); setSortDir("asc");}
-  }
+  function toggleSort(col){ if(sortCol===col) setSortDir(d=>d==="asc"?"desc":"asc"); else {setSortCol(col); setSortDir("asc");} }
 
   const compareOn     = rows.some(r=>r.propCR!=null);
   const belowFloor    = rows.filter(r=>r.sugReason==="below-floor").length;
-  const aboveCeiling  = rows.filter(r=>r.sugReason==="above-ceiling").length;
   const noData        = rows.filter(r=>r.sugReason==="no-data").length;
   const needsCheck    = rows.filter(r=>r.warnCount>0).length;
+  const decidedN      = rows.filter(r=>r.decided).length;
+  const impactTotal   = rows.reduce((s,r)=>s+(r.impact||0),0);
   const totalRevenue  = rows.reduce((s,r)=>s+r.cr.revenue,0);
 
   const fmt$   = n => "$"+(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const fmt$0  = n => (n<0?"-":"")+"$"+Math.abs(Math.round(n||0)).toLocaleString("en-US");
   const fmtPct = n => ((n||0)*100).toFixed(1)+"%";
   const reasonText = r =>
     r==="below-floor"   ? "Raise to target floor" :
@@ -6777,240 +6845,228 @@ function FeeReportTab({programs, onOpenProgram}) {
     r==="subsidy"       ? "Subsidized category — no increase" :
     r==="no-data"       ? "No actuals" : "No target set";
 
-  const thSt = (col) => ({
-    padding:"7px 8px",
-    textAlign:"left",
-    fontSize:"11px",
-    fontWeight:700,
-    letterSpacing:"0.06em",
-    textTransform:"uppercase",
-    color: sortCol===col?"#00A9CE":"#5C462B",
-    cursor:"pointer",
-    whiteSpace:"nowrap",
-    userSelect:"none",
-    background:"#F8F6F2",
-    borderBottom:"2px solid rgba(92,70,43,0.12)",
-  });
-
-  function Arr({col}) {
-    if (sortCol!==col) return <span style={{color:"#ccc",marginLeft:2}}>↕</span>;
-    return <span style={{color:"#00A9CE",marginLeft:2}}>{sortDir==="asc"?"↑":"↓"}</span>;
+  // Fill next year's fee from the suggestion: whole dollars, and keep the same out of district premium
+  function useSuggested(r){
+    if(r.suggestedFee==null) return;
+    const next=Math.round(r.suggestedFee);
+    const patch={fee_next:next};
+    if(r.currentOOD>0&&r.currentFee>0) patch.fee_next_nonres=Math.round(next*(r.currentOOD/r.currentFee));
+    if(!r.note) patch.fee_note=reasonText(r.sugReason)+(r.sugReason==="below-floor"?` (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:"");
+    savePatch(r.p.id,patch);
+  }
+  async function fillAllUndecided(){
+    const todo=rows.filter(r=>!r.decided&&r.suggestedFee!=null&&r.warnCount===0);
+    if(!confirmFill){ setConfirmFill(true); flash(`Click again to fill ${todo.length} undecided program(s) with the suggested fee (rows with data flags are skipped)`); setTimeout(()=>setConfirmFill(false),6000); return; }
+    setConfirmFill(false);
+    for(const r of todo){ await useSuggested(r); }
+    flash(`Filled ${todo.length} program(s)`);
+  }
+  async function holdCurrent(r){
+    const patch={fee_next:r.currentFee>0?r.currentFee:(r.revPerPart!=null?Math.round(r.revPerPart):null)};
+    if(r.currentOOD>0) patch.fee_next_nonres=r.currentOOD;
+    if(!r.note) patch.fee_note="Hold";
+    if(patch.fee_next!=null) savePatch(r.p.id,patch);
   }
 
-  function exportCSV() {
-    const esc = v=>{const s=String(v??"");return s.includes(",")||s.includes('"')||s.includes("\n")?`"${s.replace(/"/g,'""')}"`:`${s}`;};
-    const headers = ["Program","Area","Staff","Service Category","Current Fee","Rev/Participant","Enrollment","Revenue","Total Cost","CR%","Target CR","Suggested Fee","$ Change","Reason","Data Flags"];
-    const dataRows = rows.map(({p,cr,hasActuals,revPerPart,crPct,target,currentFee,suggestedFee,dollarChange,sugReason,flags})=>[
-      p.name||"",
-      p.area||"",
-      p.staff_name||"",
-      p.service_category||"",
-      currentFee>0?currentFee.toFixed(2):"",
-      revPerPart!=null?revPerPart.toFixed(2):"",
-      cr.enrollment||0,
-      Math.round(cr.revenue||0),
-      Math.round(cr.total||0),
-      hasActuals?(crPct*100).toFixed(1)+"%":"",
-      target?target.label:"",
-      suggestedFee!=null?suggestedFee.toFixed(2):(sugReason==="above-ceiling"?"hold":""),
-      dollarChange!=null?(dollarChange>=0?"+":"")+dollarChange.toFixed(2):"",
-      reasonText(sugReason),
-      flags.filter(f=>f.warn).map(f=>f.text).join("; "),
-    ].map(esc).join(","));
-    const csv = [headers.join(","),...dataRows].join("\n");
-    const blob = new Blob([csv],{type:"text/csv"});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href=url; a.download=`${DISTRICT_CONFIG.reportPrefix}-Fee-Report-${currentFY||"FY"}.csv`; a.click();
-    URL.revokeObjectURL(url);
+  const thSt = (col) => ({ padding:"7px 8px", textAlign:"left", fontSize:"11px", fontWeight:700, letterSpacing:"0.06em", textTransform:"uppercase",
+    color: sortCol===col?"#00A9CE":"#5C462B", cursor:col?"pointer":"default", whiteSpace:"nowrap", userSelect:"none", background:"#F8F6F2", borderBottom:"2px solid rgba(92,70,43,0.12)" });
+  function Arr({col}){ if(sortCol!==col) return <span style={{color:"#ccc",marginLeft:2}}>↕</span>; return <span style={{color:"#00A9CE",marginLeft:2}}>{sortDir==="asc"?"↑":"↓"}</span>; }
+
+  const esc = v=>{const s=String(v??"");return s.includes(",")||s.includes('"')||s.includes("\n")?`"${s.replace(/"/g,'""')}"`:`${s}`;};
+  function download(name,lines){ const blob=new Blob([lines.join("\n")],{type:"text/csv"}); const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=name; a.click(); URL.revokeObjectURL(url); }
+  function exportAnalysis(){
+    const headers=["Program","Area","Staff","Service Category",`Fee FY ${currentFY} (R)`,`Fee FY ${currentFY} (OOD)`,"Rev/Participant","Enrollment","Revenue","Total Cost","CR%","Target CR","Suggested Fee","$ Change","Reason",`Fee FY ${nxt} (R)`,`Fee FY ${nxt} (OOD)`,"Contractual","Comment","Revenue impact","Data Flags"];
+    const dataRows=rows.map(r=>[r.p.name||"",r.p.area||"",r.p.staff_name||"",r.p.service_category||"",
+      r.currentFee>0?r.currentFee.toFixed(2):"", r.currentOOD>0?r.currentOOD.toFixed(2):"",
+      r.revPerPart!=null?r.revPerPart.toFixed(2):"", r.cr.enrollment||0, Math.round(r.cr.revenue||0), Math.round(r.cr.total||0),
+      r.hasActuals?(r.crPct*100).toFixed(1)+"%":"", r.target?r.target.label:"",
+      r.suggestedFee!=null?r.suggestedFee.toFixed(2):(r.sugReason==="above-ceiling"?"hold":""),
+      r.dollarChange!=null?(r.dollarChange>=0?"+":"")+r.dollarChange.toFixed(2):"", reasonText(r.sugReason),
+      r.feeNext!=null?r.feeNext.toFixed(2):"", r.feeNextOOD!=null?r.feeNextOOD.toFixed(2):"", r.contractual?"X":"", r.note,
+      r.impact!=null?Math.round(r.impact):"", r.flags.filter(f=>f.warn).map(f=>f.text).join("; ")].map(esc).join(","));
+    download(`${DISTRICT_CONFIG.reportPrefix}-Fee-Analysis-FY${currentFY}.csv`,[headers.join(","),...dataRows]);
+  }
+  // Same shape as the district's Master Fee Report: a block per area, then
+  // Program · Budgeted for this FY · Budgeted for next FY · Contractual · Comments
+  function exportBoard(){
+    const lines=[];
+    const groups={}; rows.forEach(r=>{ const k=r.p.area||"No area"; (groups[k]=groups[k]||[]).push(r); });
+    Object.keys(groups).sort().forEach(k=>{
+      lines.push([k,`Budgeted for 20${currentFY.slice(0,2)}-${currentFY.slice(3)}`,`Budgeted for 20${nxt.slice(0,2)}-${nxt.slice(3)}`,"Contractual","Comments"].map(esc).join(","));
+      groups[k].sort((a,b)=>(a.p.name||"").localeCompare(b.p.name||"")).forEach(r=>{
+        lines.push([r.p.name||"", feePair(r.currentFee||null,r.currentOOD||null), feePair(r.feeNext,r.feeNextOOD), r.contractual?"X":"", r.note].map(esc).join(","));
+      });
+      lines.push("");
+    });
+    download(`${DISTRICT_CONFIG.reportPrefix}-Master-Fee-Report-FY${nxt}.csv`,lines);
   }
 
-  if (!currentFY) return (
-    <div className="p-8 text-center" style={{color:"#A09080"}}>No active programs found.</div>
-  );
+  if (!currentFY) return <div className="p-8 text-center" style={{color:"#A09080"}}>No active programs found.</div>;
 
   return (
     <div className="p-4 space-y-4">
-      {/* Header */}
-      <div className="rounded p-4 text-white flex items-center justify-between gap-4" style={{background:"#5C462B"}}>
+      <div className="rounded p-4 text-white flex items-start justify-between gap-4 flex-wrap" style={{background:"#5C462B"}}>
         <div>
-          <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager Report · FY {currentFY}</div>
-          <div className="text-lg font-black">Fee Analysis Report</div>
-          <div className="text-xs mt-1" style={{color:"rgba(255,255,255,0.75)"}}>
-            Click any program name to see the math behind its row.  Rows marked ⚠ are built on incomplete data and should be checked before acting on them.
+          <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager Report · results FY {currentFY} → fees for FY {nxt}</div>
+          <div className="text-lg font-black">Master Fee Report</div>
+          <div className="text-xs mt-1 max-w-2xl" style={{color:"rgba(255,255,255,0.75)"}}>
+            Left half is what happened this year and what the formula suggests.  Right half is the decision for next year, saved on the program as you type: next fee (resident / out of district), contractual, and the comment that goes to the board.  Click a program name for the math.  ⚠ rows are built on incomplete data.
           </div>
         </div>
-        <button onClick={exportCSV}
-          className="text-xs font-bold px-3 py-2 rounded shrink-0"
-          style={{background:"rgba(255,255,255,0.15)",color:"#ffffff",border:"1px solid rgba(255,255,255,0.3)"}}>
-          ⬇ Export CSV
-        </button>
+        <div className="flex flex-col gap-1.5 shrink-0">
+          <button onClick={exportBoard} className="text-xs font-bold px-3 py-2 rounded" style={{background:"#84BD00",color:"#fff",border:"none"}}>⬇ Board layout CSV (FY {nxt})</button>
+          <button onClick={exportAnalysis} className="text-xs font-bold px-3 py-2 rounded" style={{background:"rgba(255,255,255,0.15)",color:"#fff",border:"1px solid rgba(255,255,255,0.3)"}}>⬇ Full analysis CSV</button>
+        </div>
       </div>
 
-      {/* Summary tiles */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
         {[
-          {label:"Programs",       value:String(rows.length),               color:"#00A9CE"},
-          {label:"Total Revenue",  value:fmt$(totalRevenue),                color:"#00A9CE"},
-          {label:"Need Increase",  value:String(belowFloor)+" programs",    color:belowFloor>0?"#E35205":"#4A6B00"},
-          {label:"Check Data",     value:String(needsCheck)+" programs",    color:needsCheck>0?"#8A5E00":"#4A6B00"},
-          {label:"No Actuals",     value:String(noData)+" programs",        color:noData>0?"#A09080":"#4A6B00"},
+          {label:"Programs",        value:String(rows.length),                 color:"#00A9CE"},
+          {label:"Revenue this FY", value:fmt$0(totalRevenue),                 color:"#00A9CE"},
+          {label:"Need increase",   value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:"below target floor"},
+          {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:"next FY fee entered"},
+          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"decisions × this FY enrollment"},
+          {label:"Check data",      value:String(needsCheck),                  color:needsCheck>0?"#8A5E00":"#4A6B00", sub:`${noData} with no actuals`},
         ].map(s=>(
           <div key={s.label} className="rounded p-3 text-center" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
             <div className="text-xs uppercase font-bold tracking-wide mb-0.5" style={{color:"#5C462B"}}>{s.label}</div>
             <div className="text-base font-black" style={{color:s.color}}>{s.value}</div>
+            {s.sub&&<div className="text-xs" style={{color:"#A09080"}}>{s.sub}</div>}
           </div>
         ))}
       </div>
 
-      {/* Filters */}
       <div className="flex flex-wrap gap-3 items-center">
         {[
-          {label:"FY",       val:currentFY,  set:setFySel,       opts:fyOptions},
-          {label:"Area",     val:filterArea, set:setFilterArea,  opts:["All",...areas]},
-          {label:"Category", val:filterCat,  set:setFilterCat,   opts:["All",...cats]},
+          {label:"Results FY", val:currentFY,  set:setFySel,       opts:fyOptions},
+          {label:"Area",       val:filterArea, set:setFilterArea,  opts:["All",...areas]},
+          {label:"Category",   val:filterCat,  set:setFilterCat,   opts:["All",...cats]},
         ].map(f=>(
-          <label key={f.label} className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>
-            {f.label}:
-            <select value={f.val} onChange={e=>f.set(e.target.value)}
-              className="ml-1 text-xs border rounded px-2 py-1"
-              style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
+          <label key={f.label} className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>{f.label}:
+            <select value={f.val} onChange={e=>f.set(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
               {f.opts.map(o=><option key={o} value={o}>{o}</option>)}
             </select>
           </label>
         ))}
-        <label className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>
-          Show:
-          <select value={filterFlag} onChange={e=>setFilterFlag(e.target.value)}
-            className="ml-1 text-xs border rounded px-2 py-1"
-            style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
+        <label className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>Show:
+          <select value={filterFlag} onChange={e=>setFilterFlag(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
             <option value="All">All programs</option>
+            <option value="undecided">Still to decide</option>
+            <option value="decided">Decided</option>
+            <option value="raise">Needs an increase</option>
             <option value="needs-attention">Needs data check ⚠</option>
             <option value="clean">Complete data only</option>
           </select>
         </label>
+        <label className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>Group:
+          <select value={groupBy} onChange={e=>setGroupBy(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
+            <option value="area">By area (board layout)</option>
+            <option value="category">By service category</option>
+            <option value="none">No grouping</option>
+          </select>
+        </label>
         {(filterArea!=="All"||filterCat!=="All"||filterFlag!=="All")&&(
-          <button onClick={()=>{setFilterArea("All");setFilterCat("All");setFilterFlag("All");}}
-            className="text-xs font-bold px-2 py-1 rounded"
-            style={{background:"rgba(227,82,5,0.08)",color:"#E35205",border:"1px solid rgba(227,82,5,0.2)"}}>
-            Clear
-          </button>
+          <button onClick={()=>{setFilterArea("All");setFilterCat("All");setFilterFlag("All");}} className="text-xs font-bold px-2 py-1 rounded" style={{background:"rgba(227,82,5,0.08)",color:"#E35205",border:"1px solid rgba(227,82,5,0.2)"}}>Clear</button>
         )}
-        {/* Legend */}
-        <div className="ml-auto flex flex-wrap gap-3 text-xs" style={{color:"#6B5744"}}>
-          <span><span style={{color:"#E35205",fontWeight:700}}>●</span> Raise to floor</span>
-          <span><span style={{color:"#007A99",fontWeight:700}}>●</span> 3% increase</span>
-          <span><span style={{color:"#4A6B00",fontWeight:700}}>●</span> Hold</span>
-          <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
-          <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
+        <div className="ml-auto flex items-center gap-2 flex-wrap">
+          {msg&&<span className="text-xs font-bold px-2 py-1 rounded" style={{background:"#EEF5E0",color:"#4A6B00"}}>{msg}</span>}
+          <button onClick={fillAllUndecided} className="text-xs font-bold px-2.5 py-1 rounded" style={{background:confirmFill?"#E35205":"#fff",color:confirmFill?"#fff":"#007A99",border:"1px solid rgba(0,169,206,0.4)"}} title="Fills next FY fee with the suggested fee for every undecided row in this view that has clean data.  You can still change any of them.">
+            {confirmFill?"Click again to confirm":"Fill undecided with suggested"}
+          </button>
         </div>
       </div>
 
-      {/* Table — 7 columns, fits on screen */}
+      <div className="flex flex-wrap gap-3 text-xs" style={{color:"#6B5744"}}>
+        <span><span style={{color:"#E35205",fontWeight:700}}>●</span> Raise to floor</span>
+        <span><span style={{color:"#007A99",fontWeight:700}}>●</span> 3% increase</span>
+        <span><span style={{color:"#4A6B00",fontWeight:700}}>●</span> Hold</span>
+        <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
+        <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
+        <span className="ml-2" style={{color:"#A09080"}}>Fees are per participant.  R = resident, OOD = out of district.  Next FY boxes save as you leave them.</span>
+      </div>
+
       <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflowX:"auto"}}>
-        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px",tableLayout:"fixed"}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px",tableLayout:"fixed",minWidth:"980px"}}>
           <colgroup>
-            <col style={{width:"28%"}}/>
-            <col style={{width:"13%"}}/>
-            <col style={{width:"10%"}}/>
-            <col style={{width:"10%"}}/>
-            <col style={{width:"9%"}}/>
-            <col style={{width:"15%"}}/>
-            <col style={{width:"15%"}}/>
+            <col style={{width:"22%"}}/><col style={{width:"11%"}}/><col style={{width:"7%"}}/><col style={{width:"8%"}}/><col style={{width:"10%"}}/>
+            <col style={{width:"15%"}}/><col style={{width:"5%"}}/><col style={{width:"16%"}}/><col style={{width:"6%"}}/>
           </colgroup>
           <thead>
             <tr>
               <th style={thSt("name")}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
-              <th style={thSt("area")}      onClick={()=>toggleSort("area")}>Area<Arr col="area"/></th>
-              <th style={thSt("currentFee")}onClick={()=>toggleSort("currentFee")}>Current Fee<Arr col="currentFee"/></th>
-              <th style={thSt("revPerPart")}onClick={()=>toggleSort("revPerPart")}>Rev/Part<Arr col="revPerPart"/></th>
-              <th style={thSt("cr")}        onClick={()=>toggleSort("cr")}>CR%{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / proposed</span>}<Arr col="cr"/></th>
-              <th style={thSt("suggested")} onClick={()=>toggleSort("suggested")}>Suggested Fee<Arr col="suggested"/></th>
-              <th style={thSt("dollarChange")} onClick={()=>toggleSort("dollarChange")}>Change<Arr col="dollarChange"/></th>
+              <th style={thSt("currentFee")}onClick={()=>toggleSort("currentFee")}>FY {currentFY} fee R / OOD<Arr col="currentFee"/></th>
+              <th style={thSt("revPerPart")}onClick={()=>toggleSort("revPerPart")}>Rev/part<Arr col="revPerPart"/></th>
+              <th style={thSt("cr")}        onClick={()=>toggleSort("cr")}>CR%{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / prop.</span>}<Arr col="cr"/></th>
+              <th style={thSt("suggested")} onClick={()=>toggleSort("suggested")}>Suggested<Arr col="suggested"/></th>
+              <th style={{...thSt("next"),background:"#EEF5E0"}} onClick={()=>toggleSort("next")}>FY {nxt} fee R / OOD<Arr col="next"/></th>
+              <th style={{...thSt(null),background:"#EEF5E0"}} title="Run by an outside contractor">Contr.</th>
+              <th style={{...thSt(null),background:"#EEF5E0"}}>Comment for the board</th>
+              <th style={{...thSt("impact"),background:"#EEF5E0"}} onClick={()=>toggleSort("impact")} title="Next fee minus this year's fee, times this year's enrollment">Impact<Arr col="impact"/></th>
             </tr>
           </thead>
           <tbody>
-            {rows.length===0&&(
-              <tr><td colSpan={7} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>
-                No programs match.  Try clearing filters.
-              </td></tr>
-            )}
+            {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
             {rows.map((row,i)=>{
-              const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,feeBase,suggestedFee,sugReason,dollarChange,flags,warnCount}=row;
-              // Row accent color based on situation
-              const accentColor =
-                sugReason==="no-data"       ? "#D0C8C0" :
-                sugReason==="below-floor"   ? "#E35205" :
-                sugReason==="in-range"      ? "#007A99" :
-                sugReason==="above-ceiling" ? "#4A6B00" :
-                sugReason==="subsidy"       ? "#8A5E00" : "#A09080";
-
-              const changeLabel =
-                !hasActuals                                        ? "—" :
-                sugReason==="above-ceiling"                        ? "Hold" :
-                sugReason==="subsidy"                              ? "Subsidized" :
-                dollarChange==null                                 ? "—" :
-                (dollarChange>=0?"+":"")+fmt$(dollarChange);
-
+              const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
+              const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"?"#E35205":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
               const noDataCell = <span style={{color:"#C8B8A8",fontStyle:"italic",fontSize:"11px"}}>No data</span>;
               const isOpen = expanded===p.id;
-
+              const gk=groupKey(row); const showGroup=groupBy!=="none"&&(i===0||groupKey(rows[i-1])!==gk);
+              const nextTd={padding:"4px 6px",background:isOpen?"#F2F9FB":"#FBFDF6"};
               return (
                 <React.Fragment key={p.id}>
+                {showGroup&&(
+                  <tr><td colSpan={9} style={{padding:"6px 8px",fontSize:"11px",fontWeight:800,letterSpacing:"0.08em",textTransform:"uppercase",color:"#5C462B",background:"#F3EFE8",borderTop:"1px solid rgba(92,70,43,0.15)"}}>
+                    {gk} <span style={{fontWeight:400,color:"#A09080",textTransform:"none",letterSpacing:0}}>· {(n=>`${n} program${n===1?"":"s"}`)(rows.filter(r=>groupKey(r)===gk).length)} · {rows.filter(r=>groupKey(r)===gk&&r.decided).length} decided</span>
+                  </td></tr>
+                )}
                 <tr style={{background:isOpen?"#F2F9FB":i%2===0?"#ffffff":"#fafaf8",borderBottom:isOpen?"none":"1px solid rgba(92,70,43,0.06)"}}>
-                  {/* Program name with colored left border indicating action */}
                   <td style={{padding:"7px 8px",fontWeight:600,color:"#3d2b1a",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",borderLeft:`3px solid ${accentColor}`,cursor:"pointer"}}
-                      title={isOpen?"Hide the math":"Show the math behind this row"}
-                      onClick={()=>setExpanded(isOpen?null:p.id)}>
-                    <span style={{color:"#00A9CE",fontSize:"10px",marginRight:4}}>{isOpen?"▼":"▶"}</span>
-                    {p.name}
+                      title={isOpen?"Hide the math":"Show the math behind this row"} onClick={()=>setExpanded(isOpen?null:p.id)}>
+                    <span style={{color:"#00A9CE",fontSize:"10px",marginRight:4}}>{isOpen?"▼":"▶"}</span>{p.name}
                     {warnCount>0&&<span title={`${warnCount} data issue${warnCount>1?"s":""} — open the row`} style={{marginLeft:6,fontSize:"10px",fontWeight:700,color:"#8A5E00"}}>⚠{warnCount}</span>}
-                    <div style={{fontSize:"10px",fontWeight:400,color:"#A09080",paddingLeft:14}}>{[p.season,target?target.label:null].filter(Boolean).join(" · ")}</div>
+                    <div style={{fontSize:"10px",fontWeight:400,color:"#A09080",paddingLeft:14}}>{[p.season,target?target.label:null,groupBy!=="area"?p.area:null].filter(Boolean).join(" · ")}</div>
                   </td>
-                  <td style={{padding:"7px 8px",color:"#5C462B",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{p.area||"—"}</td>
-                  <td style={{padding:"4px 6px",fontFamily:"monospace",color:"#3d2b1a"}}>
-                    {editingFee===p.id ? (
-                      <div style={{display:"flex",alignItems:"center",gap:3}}>
-                        <span style={{color:"#A09080",fontSize:"11px"}}>$</span>
-                        <input
-                          type="number"
-                          autoFocus
-                          value={feeInput}
-                          onChange={e=>setFeeInput(e.target.value)}
-                          onKeyDown={e=>{if(e.key==="Enter")saveFee(p.id);if(e.key==="Escape")setEditingFee(null);}}
-                          onBlur={()=>saveFee(p.id)}
-                          style={{width:"64px",fontSize:"12px",fontFamily:"monospace",border:"1px solid #007A99",borderRadius:"3px",padding:"2px 4px",outline:"none"}}
-                        />
-                      </div>
-                    ) : savingFee===p.id ? (
-                      <span style={{color:"#A09080",fontSize:"11px"}}>saving…</span>
-                    ) : (
-                      <span
-                        onClick={()=>{setEditingFee(p.id);setFeeInput(currentFee>0?String(currentFee):"");}}
-                        title="Click to edit current fee"
-                        style={{cursor:"pointer",borderBottom:"1px dashed #B0C8D0",paddingBottom:"1px"}}>
-                        {currentFee>0 ? fmt$(currentFee) : <span style={{color:"#ccc"}}>—</span>}
-                      </span>
-                    )}
+                  <td style={{padding:"4px 6px",fontFamily:"monospace",color:"#3d2b1a",whiteSpace:"nowrap"}}>
+                    <FeeInline value={currentFee>0?currentFee:null} placeholder="R" width={54} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/>
+                    <span style={{color:"#A09080"}}> / </span>
+                    <FeeInline value={currentOOD>0?currentOOD:null} placeholder="OOD" width={54} money={false} onSave={v=>savePatch(p.id,{fee_ood:v})} title="This year's out of district fee"/>
                   </td>
-                  <td style={{padding:"7px 8px",fontFamily:"monospace",color:"#00A9CE",fontWeight:600}}>{revPerPart!=null ? fmt$(revPerPart) : noDataCell}</td>
+                  <td style={{padding:"7px 8px",fontFamily:"monospace",color:"#00A9CE",fontWeight:600}}>{revPerPart!=null?fmt$(revPerPart):noDataCell}</td>
                   <td style={{padding:"7px 8px",fontFamily:"monospace",fontWeight:700,color:!hasActuals?"#C8B8A8":(target?(crPct>=target.lo?"#4A6B00":"#E35205"):(crPct>=1?"#4A6B00":"#E35205"))}}>
-                    {hasActuals ? fmtPct(crPct) : noDataCell}
+                    {hasActuals?fmtPct(crPct):noDataCell}
                     {row.propCR!=null&&<div style={{fontSize:"10px",fontWeight:600,color:"#8A5E00"}} title="Proposed method">{fmtPct(row.propCR)}</div>}
                   </td>
-                  <td style={{padding:"7px 8px",fontFamily:"monospace",fontWeight:700,color:accentColor,fontStyle:warnCount>0?"italic":"normal"}}>
-                    {!hasActuals ? noDataCell : suggestedFee!=null ? fmt$(suggestedFee) : <span style={{color:"#A09080",fontWeight:400}}>{sugReason==="subsidy"?"Subsidized":"Hold"}</span>}
+                  <td style={{padding:"7px 8px",fontFamily:"monospace",fontWeight:700,color:accentColor,whiteSpace:"nowrap"}}>
+                    {!hasActuals?noDataCell:suggestedFee!=null?fmt$(suggestedFee):<span style={{color:"#A09080",fontWeight:400}}>{sugReason==="subsidy"?"Subsidized":"Hold"}</span>}
                     {warnCount>0&&suggestedFee!=null&&<span style={{fontSize:"9px",color:"#8A5E00",marginLeft:4,fontWeight:400}}>verify</span>}
+                    {dollarChange!=null&&<div style={{fontSize:"10px",fontWeight:400,color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev/part":""}</div>}
                   </td>
-                  <td style={{padding:"7px 8px",fontFamily:"monospace",fontWeight:700,color:dollarChange!=null&&dollarChange>0?"#E35205":dollarChange!=null&&dollarChange<0?"#4A6B00":"#A09080"}}>
-                    {changeLabel}
-                    {dollarChange!=null&&!(currentFee>0)&&<div style={{fontSize:"9px",fontWeight:400,color:"#A09080"}}>vs rev/part</div>}
+                  <td style={{...nextTd,fontFamily:"monospace",whiteSpace:"nowrap"}}>
+                    <FeeInline value={feeNext} placeholder="R" width={54} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/>
+                    <span style={{color:"#A09080"}}> / </span>
+                    <FeeInline value={feeNextOOD} placeholder="OOD" width={54} money={false} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/>
+                    <div style={{display:"flex",gap:6,marginTop:2}}>
+                      {suggestedFee!=null&&!decided&&<button onClick={()=>useSuggested(row)} style={{fontSize:"10px",fontWeight:700,color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}}>use suggested</button>}
+                      {!decided&&(currentFee>0||revPerPart!=null)&&<button onClick={()=>holdCurrent(row)} style={{fontSize:"10px",fontWeight:700,color:"#4A6B00",background:"none",border:"none",padding:0,cursor:"pointer"}}>hold</button>}
+                      {decided&&nextCR!=null&&<span style={{fontSize:"10px",color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">→ CR {fmtPct(nextCR)}</span>}
+                      {saving===p.id&&<span style={{fontSize:"10px",color:"#A09080"}}>saving…</span>}
+                    </div>
+                  </td>
+                  <td style={{...nextTd,textAlign:"center"}}>
+                    <input type="checkbox" checked={contractual} onChange={e=>savePatch(p.id,{fee_contractual:e.target.checked})} title="Contractual program"/>
+                  </td>
+                  <td style={nextTd}>
+                    <FeeInline value={note} text placeholder="Why the change (goes on the board report)" width="100%" onSave={v=>savePatch(p.id,{fee_note:v})}/>
+                  </td>
+                  <td style={{...nextTd,fontFamily:"monospace",fontWeight:700,textAlign:"right",color:impact==null?"#C8B8A8":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>
+                    {impact!=null?(impact>=0?"+":"")+fmt$0(impact):"—"}
                   </td>
                 </tr>
                 {isOpen&&(
                   <tr style={{borderBottom:"1px solid rgba(92,70,43,0.12)"}}>
-                    <td colSpan={7} style={{padding:0}}>
-                      <FeeMathPanel p={p} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags}/>
+                    <td colSpan={9} style={{padding:0}}>
+                      <FeeMathPanel p={{...p}} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags}/>
                       {onOpenProgram&&(
                         <div className="px-4 pb-3" style={{background:"#FBFAF7"}}>
                           <button onClick={()=>onOpenProgram(p)} className="text-xs font-bold" style={{color:"#00A9CE",background:"none",border:"none",padding:0,cursor:"pointer"}}>Open program → fix the data or see the 3 year fee path on the Pricing tab</button>
@@ -7026,13 +7082,11 @@ function FeeReportTab({programs, onOpenProgram}) {
         </table>
       </div>
 
-      {/* Footer */}
       <div className="text-xs space-y-1" style={{color:"#A09080"}}>
-        <div>Showing all active programs in FY {currentFY}.  Programs without actuals appear as "No data" and cannot receive a fee suggestion until enrollment and costs are recorded.</div>
-        <div>Current Fee is editable — click any fee cell to update it.  Changes save directly to the program record.  Rev/Part is actual revenue divided by actual enrollment.  For flat rate programs they should match; a gap means discounts, multiple price points, or a stale fee.</div>
-        <div>Suggested Fee rule: below the target floor → the fee that reaches the floor.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.</div>
-        <div>Change is suggested fee minus the entered fee, or minus revenue per participant when no fee has been entered.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
-        {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Formula Config → Proposed rates).  It is a preview only; targets, suggested fees and every other screen still use the current method until a manager adopts it.</div>}
+        <div><b>How to use it.</b>  Work one area at a time.  For each program: check the ⚠ flags if any, look at CR% against the target band and the suggested fee, then type next year's fee (or click "use suggested" / "hold"), tick Contractual if an outside instructor runs it, and write the one line comment the board will read.  When every row in an area is decided, export the board layout CSV; it matches the Master Fee Report columns (program, this year's fee, next year's fee, contractual, comments) block by block.</div>
+        <div>Suggested fee rule: below the target floor → the fee that reaches the floor.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
+        <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is the decided fee minus this year's fee (or rev/part when no fee is entered) times this year's enrollment.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
+        {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Guide & Resources → Formula Config → step 5).  It is a preview only; targets and suggested fees still use the current method until a manager adopts it.</div>}
       </div>
     </div>
   );
@@ -7108,8 +7162,8 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
           {id:"redesign",label:"🔄 Redesign Ideas"},
           {id:"allocation",label:"💰 Allocation Calculator"},
           {id:"clubhouse",label:"🏫 Clubhouse Allocation"},
-          {id:"feereport",label:"📈 Fee Report"},
-          ...(isManager?[{id:"fyconfig",label:"⚙️ Formula Config"}]:[]),
+          {id:"feereport",label:"📈 Master Fee Report"},
+          ...(isManager?[{id:"fyconfig",label:"⚙️ Formula Config"},{id:"access",label:"🔑 Staff Access"}]:[]),
         ].map(s=>(
           <button key={s.id} onClick={()=>setSec(s.id)}
             className={`px-5 py-3 text-sm font-semibold whitespace-nowrap border-b-2 transition ${sec===s.id?"font-semibold":"border-transparent text-slate-700 hover:text-slate-700"}`}
@@ -7977,6 +8031,9 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
       {sec==="feereport"&&(
         <FeeReportTab programs={programs} onOpenProgram={onOpenProgram}/>
       )}
+      {sec==="access"&&isManager&&(
+        <StaffPinAdmin db={db} staffName={staffName} programs={programs}/>
+      )}
       {sec==="fyconfig"&&isManager&&(
         <FYConfigPanel db={db} isManager={isManager} programs={programs} staffName={staffName} onChanged={onConfigChanged}/>
       )}
@@ -8699,6 +8756,27 @@ function programWorkload(p){
   return {total, primary:total-co, co};
 }
 
+// Collapsible section used by Formula Config.  Lives at module level on purpose:
+// a component declared inside its parent is rebuilt on every render, which
+// drops focus from the box you are typing in and throws the page to the top.
+function ConfigSection({step,title,sub,children,right,open=true,onToggle}){
+  return (
+    <div className="rounded border border-slate-200 bg-white">
+      <div className="px-4 py-3 border-b border-slate-100 flex items-start justify-between gap-3 flex-wrap" style={{background:"#F8F6F2",cursor:onToggle?"pointer":"default"}} onClick={onToggle}>
+        <div className="flex items-start gap-3">
+          {step!=null&&<span className="shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-black text-white" style={{background:"#5C462B"}}>{step}</span>}
+          <div>
+            <div className="text-xs font-bold uppercase tracking-widest" style={{color:"#5C462B"}}>{title}{onToggle&&<span className="ml-2 font-normal" style={{color:"#A09080"}}>{open?"▾ hide":"▸ show"}</span>}</div>
+            {sub&&<div className="text-xs mt-0.5 max-w-3xl" style={{color:"#8A7A6A"}}>{sub}</div>}
+          </div>
+        </div>
+        {right&&<div onClick={e=>e.stopPropagation()}>{right}</div>}
+      </div>
+      {open&&<div className="p-4">{children}</div>}
+    </div>
+  );
+}
+
 function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
   const [rows,setRows]=useState([]);
   const [saving,setSaving]=useState(null);
@@ -8847,18 +8925,9 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
 
   const $=n=>"$"+Math.round(n||0).toLocaleString();
   const inputCls="text-sm rounded border border-slate-200 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-300";
-  const Section=({title,sub,children,right})=>(
-    <div className="rounded border border-slate-200 bg-white">
-      <div className="px-4 py-3 border-b border-slate-100 flex items-start justify-between gap-3 flex-wrap" style={{background:"#F8F6F2"}}>
-        <div>
-          <div className="text-xs font-bold uppercase tracking-widest" style={{color:"#5C462B"}}>{title}</div>
-          {sub&&<div className="text-xs mt-0.5" style={{color:"#8A7A6A"}}>{sub}</div>}
-        </div>
-        {right}
-      </div>
-      <div className="p-4">{children}</div>
-    </div>
-  );
+  const [openSec,setOpenSec]=useState({rates:true});
+  const toggleSec=k=>setOpenSec(o=>({...o,[k]:!o[k]}));
+  const Section=ConfigSection;   // module level so typing in a worksheet never remounts the section
 
   if(!loaded) return <div className="p-6 text-sm text-slate-500">Loading formula config…</div>;
 
@@ -8867,7 +8936,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <div className="text-xs font-bold uppercase tracking-widest" style={{color:"#5C462B"}}>Formula Configuration</div>
-          <div className="text-xs mt-0.5" style={{color:"#A09080"}}>Every cost recovery number in the app is built from these rates.  Set them once a year, in May, from the adopted budget.</div>
+          <div className="text-xs mt-0.5" style={{color:"#A09080"}}>Set the rates once a year in May from the adopted budget.  Use the worksheets any time to test what they should be.</div>
         </div>
         <div className="flex items-center gap-2">
           {msg&&<span className="text-xs font-bold px-2 py-1 rounded" style={{background:"#EEF5E0",color:"#4A6B00"}}>{msg}</span>}
@@ -8882,7 +8951,15 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
       </div>
 
       {/* 1. Rates per FY */}
-      <Section title="Rates by fiscal year (current method)" sub="These are the rates every screen uses today.  Facility is the utility cost per program hour.  Infrastructure reinvestment is a capital charge, a per hour amount set aside for building renewal; it is manager only and off until you set it.  Loaded staff costs are ignored until the switch is on.">
+      <div className="rounded px-4 py-3 text-xs space-y-1" style={{background:"#E6F6FB",border:"1px solid rgba(0,169,206,0.25)",color:"#3d2b1a"}}>
+        <div className="font-bold" style={{color:"#007A99"}}>How this page works</div>
+        <div><b>Step 1</b> is the only thing that changes what staff see.  Cost recovery everywhere in the app = revenue ÷ (direct cost × (1 + overhead) + FT salary × workload % + facility hours × $/hr).  The four numbers in that formula live in the step 1 table.</div>
+        <div><b>Steps 2 to 4</b> are checks and worksheets.  They help you work out what the rates should be, and saving them changes nothing in the formula.</div>
+        <div><b>Step 5</b> holds proposed rates.  You can preview them side by side for managers, and when you are ready, Adopt copies them into step 1 for that year.</div>
+        <div>Each year gets its own row.  Add the next fiscal year in May from the adopted budget; years are offered up to three ahead.</div>
+      </div>
+
+      <Section step={1} title="Rates in use now, by fiscal year" sub="These four rates drive every cost recovery number in the app.  Default FT salary is used for any staff member with no loaded cost on file.  Facility is the utility cost per program hour.  Infrastructure $/hr is a capital set aside per facility hour: leave it at 0 until the district decides to use it, and tick the box only if it should count in the total cost and the fees.  Loaded staff costs switches the formula from the default salary to each person's own cost from step 2.  Save is per row.">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -8936,59 +9013,14 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
           </table>
           {rows.length===0&&<div className="py-8 text-center text-sm text-slate-400">No fiscal years configured yet.  Add one above.</div>}
         </div>
-        <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>Click a year to work on its worksheets below.  Working on: <b>FY {fySel||"—"}</b></div>
+        <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>Click a year to work on it in steps 2 to 5.  Working on: <b>FY {fySel||"—"}</b></div>
       </Section>
 
       {fyRow&&(
         <>
-          {/* 1b. Proposed method — side by side preview */}
-          <Section title={`Proposed method · FY ${fySel} (side by side preview)`}
-            sub="Enter the rates you are considering.  Blank = same as current.  With the preview on, managers see the proposed cost recovery next to today's on the Fee Report, each program's Summary tab and the Pricing tab.  Staff screens, targets and suggested fees are unchanged until you adopt.">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 items-end">
-              <label className="text-xs text-slate-700">Overhead (%)
-                <input type="number" step="0.1" value={fyRow.proposed_admin_overhead==null||fyRow.proposed_admin_overhead===""?"":parseFloat((fyRow.proposed_admin_overhead*100).toFixed(1))} placeholder={((parseFloat(fyRow.admin_overhead)||0)*100).toFixed(1)} onChange={e=>updateRow(fySel,"proposed_admin_overhead",e.target.value===""?"":(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-full mt-1"}/></label>
-              <label className="text-xs text-slate-700">Facility ($/hr)
-                <input type="number" step="0.01" value={fyRow.proposed_facility_rate??""} placeholder={String(fyRow.facility_rate??3)} onChange={e=>updateRow(fySel,"proposed_facility_rate",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
-              <label className="text-xs text-slate-700">Infrastructure ($/hr)
-                <input type="number" step="0.01" value={fyRow.proposed_capital_rate_per_hr??""} placeholder={String(fyRow.capital_rate_per_hr??0)} onChange={e=>updateRow(fySel,"proposed_capital_rate_per_hr",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-2">
-                <input type="checkbox" checked={fyRow.proposed_use_staff_costs!==false} onChange={e=>updateRow(fySel,"proposed_use_staff_costs",e.target.checked)}/>
-                Use loaded staff costs
-              </label>
-              <label className="flex items-center gap-2 text-xs font-bold cursor-pointer pb-2" style={{color:fyRow.compare_enabled?"#8A5E00":"#5C462B"}}>
-                <input type="checkbox" checked={!!fyRow.compare_enabled} onChange={e=>updateRow(fySel,"compare_enabled",e.target.checked)}/>
-                Show preview to managers
-              </label>
-            </div>
-            {(()=>{
-              const cur=fyProgs.reduce((t,p)=>{const c=calcCR(p,"act_");return {rev:t.rev+c.revenue,cost:t.cost+c.total};},{rev:0,cost:0});
-              const pr=fyProgs.reduce((t,p)=>{const c=calcCR(p,"act_","proposed");return {cost:t.cost+c.total};},{cost:0});
-              const withAct=fyProgs.filter(p=>calcCR(p,"act_").total>0).length;
-              if(!withAct) return null;
-              return (
-                <div className="mt-3 rounded px-3 py-2 text-xs grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4" style={{background:"#FBF4E6",color:"#3d2b1a"}}>
-                  <div><div className="text-slate-500">Programs with actuals</div><div className="font-mono font-bold">{withAct}</div></div>
-                  <div><div className="text-slate-500">Total cost, current method</div><div className="font-mono font-bold">{$(cur.cost)}</div></div>
-                  <div><div className="text-slate-500">Total cost, proposed</div><div className="font-mono font-bold" style={{color:"#8A5E00"}}>{$(pr.cost)}</div></div>
-                  <div><div className="text-slate-500">Overall CR, current → proposed</div><div className="font-mono font-bold">{cur.cost>0?(cur.rev/cur.cost*100).toFixed(1):"0"}% → <span style={{color:"#8A5E00"}}>{pr.cost>0?(cur.rev/pr.cost*100).toFixed(1):"0"}%</span></div></div>
-                </div>
-              );
-            })()}
-            <div className="flex items-center gap-2 mt-3 flex-wrap">
-              <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#84BD00",color:"#fff",borderRadius:"2px",border:"none"}}>Save proposed rates</button>
-              <button onClick={()=>{
-                  if(!window.__adoptConfirm||window.__adoptConfirm!==fySel){window.__adoptConfirm=fySel;flash("Click Adopt again to make the proposed rates the current method for FY "+fySel);return;}
-                  window.__adoptConfirm=null;
-                  const pc=getFyConfig(fySel,"proposed");
-                  saveRow(fyRow,{admin_overhead:pc.adminOverhead,facility_rate:pc.facilityRate,capital_rate_per_hr:pc.capitalRate,capital_in_total:pc.capitalRate>0?true:!!fyRow.capital_in_total,use_staff_costs:pc.useStaffCosts,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null});
-                }} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#E35205",borderRadius:"2px",border:"1px solid #E35205"}}>Adopt proposed as current method</button>
-              <span className="text-xs" style={{color:"#8A7A6A"}}>Adopting replaces the current rates for this FY and turns the preview off.  Every program recalculates.</span>
-            </div>
-          </Section>
-
           {/* 2. Staff loaded cost and workload sum test */}
-          <Section title={`FT staff loaded cost and workload check · FY ${fySel}`}
-            sub="Loaded cost = salary + IMRF + FICA + health, per person.  Program share = the portion of their year that is program work (the rest is general administration).  Set superintendents and directors to 0 to leave them out; their cost belongs in the overhead pool.  Allocated = what the Program Type and custom percentages on their programs add up to.">
+          <Section step={2} open={!!openSec.staff} onToggle={()=>toggleSec("staff")} title={`Check that each person's program time adds up · FY ${fySel}`}
+            sub="Allocated is what the workload percentages on a person's programs add up to.  Program share is how much of their year is program work at all (100 for a program supervisor; 0 for superintendents and directors, whose cost belongs in overhead).  Loaded cost is salary plus IMRF, FICA and health; it is only used in the formula when the loaded staff costs switch in step 1 is on.  Save is per person.">
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
@@ -9029,7 +9061,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
                     <td></td><td></td>
                     <td className="px-2 py-2 text-right font-mono">{$(totals.alloc)}</td>
                     <td className="px-2 py-2 text-right font-mono" style={{color:"#8A5E00"}}>{$(totals.unalloc)}</td>
-                    <td colSpan={3} className="px-2 py-2 font-normal text-slate-600">Unallocated salary is real cost that no program carries.  Put it in the overhead pool below, or raise the workload percentages until the column is near zero.</td>
+                    <td colSpan={3} className="px-2 py-2 font-normal text-slate-600">Unallocated salary is real cost that no program carries.  Either put it in the overhead pool in step 3 (the "use" button there does it) or raise workload percentages until this column is near zero.</td>
                   </tr>
                 </tbody>
               </table>
@@ -9037,8 +9069,8 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
           </Section>
 
           {/* 3. Overhead worksheet */}
-          <Section title={`Overhead worksheet · FY ${fySel}`}
-            sub="Indirect cost pool divided by direct program cost.  Every $450K in the pool is about 10 points on $4.5M of direct cost."
+          <Section step={3} open={!!openSec.overhead} onToggle={()=>toggleSec("overhead")} title={`Work out the overhead rate · FY ${fySel}`}
+            sub="List the indirect costs that support programs (administration salaries, marketing, software, finance and HR support, insurance).  The app divides the pool by direct program cost to get a rate.  Every $450K in the pool is about 10 points on $4.5M of direct cost.  Nothing here changes the rate in use; the blue button sends the result to step 5."
             right={<button onClick={()=>setWs([...ws,...DEFAULT_LINES.filter(l=>!ws.find(x=>x.label===l)).map(l=>({label:l,amount:""}))])} className="text-xs font-bold px-2 py-1 rounded" style={{background:"#E6F6FB",color:"#007A99",border:"1px solid rgba(0,169,206,0.35)"}}>Add standard lines</button>}>
             <div className="space-y-1.5">
               {ws.map((l,i)=>(
@@ -9059,14 +9091,14 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
               <div><div className="text-slate-500">Rate in use now</div><div className="font-mono font-bold">{((parseFloat(fyRow.admin_overhead)||0)*100).toFixed(1)}%</div></div>
             </div>
             <div className="flex items-center gap-2 mt-3">
-              <button onClick={()=>saveRow(fyRow,{proposed_admin_overhead:poolRate})} disabled={!poolBase||saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#00A9CE",color:"#fff",borderRadius:"2px",border:"none"}}>Set {(poolRate*100).toFixed(1)}% as the proposed FY {fySel} overhead rate</button>
-              <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#5C462B",borderRadius:"2px",border:"1px solid rgba(92,70,43,0.3)"}}>Save worksheet only</button>
+              <button onClick={()=>saveRow(fyRow,{proposed_admin_overhead:poolRate})} disabled={!poolBase||saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#00A9CE",color:"#fff",borderRadius:"2px",border:"none"}}>Send {(poolRate*100).toFixed(1)}% to step 5 as the proposed overhead rate</button>
+              <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#5C462B",borderRadius:"2px",border:"1px solid rgba(92,70,43,0.3)"}}>Save these lines (rates unchanged)</button>
             </div>
           </Section>
 
           {/* 4. Facility worksheet */}
-          <Section title={`Facility and infrastructure worksheet · FY ${fySel}`}
-            sub="The current $3/hr is the utility cost per program hour and stays as is.  Use this worksheet only if you want to test a fuller facility charge (custodial, maintenance, parks staff time) or to work out the infrastructure reinvestment rate: annual capital set aside divided by scheduled program hours.">
+          <Section step={4} open={!!openSec.facility} onToggle={()=>toggleSec("facility")} title={`Work out facility and infrastructure rates · FY ${fySel}`}
+            sub="The $3/hr in use is the measured utility cost per program hour and stays as is.  Use this only to test a fuller facility charge (custodial, maintenance, parks staff time) or to size the infrastructure reinvestment rate: annual capital set aside divided by program hours.  Nothing here changes the rates in use; the blue button sends the results to step 5.">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="text-xs text-slate-700">Facility operating cost for programs ($/yr)
                 <input type="number" value={fw.operating_cost??""} onChange={e=>setFw("operating_cost",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
@@ -9083,11 +9115,56 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
               <div><div className="text-slate-500">In use now</div><div className="font-mono font-bold">${(parseFloat(fyRow.capital_rate_per_hr)||0).toFixed(2)}/hr</div></div>
             </div>
             <div className="flex items-center gap-2 mt-3 flex-wrap">
-              <button onClick={()=>saveRow(fyRow,{proposed_facility_rate:Math.round(fwOpRate*100)/100,proposed_capital_rate_per_hr:Math.round(fwCapRate*100)/100})} disabled={!fwHours||saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#00A9CE",color:"#fff",borderRadius:"2px",border:"none"}}>Set these as the proposed FY {fySel} rates</button>
-              <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#5C462B",borderRadius:"2px",border:"1px solid rgba(92,70,43,0.3)"}}>Save worksheet only</button>
-              <span className="text-xs" style={{color:"#8A7A6A"}}>Nothing here changes the current method.  Proposed rates show up only in the side by side preview below.</span>
+              <button onClick={()=>saveRow(fyRow,{proposed_facility_rate:Math.round(fwOpRate*100)/100,proposed_capital_rate_per_hr:Math.round(fwCapRate*100)/100})} disabled={!fwHours||saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#00A9CE",color:"#fff",borderRadius:"2px",border:"none"}}>Send both to step 5 as proposed rates</button>
+              <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#5C462B",borderRadius:"2px",border:"1px solid rgba(92,70,43,0.3)"}}>Save these numbers (rates unchanged)</button>
+              <span className="text-xs" style={{color:"#8A7A6A"}}>Proposed rates only show in the step 5 preview until adopted.</span>
             </div>
           </Section>
+          {/* 1b. Proposed method — side by side preview */}
+          <Section step={5} open={!!openSec.proposed} onToggle={()=>toggleSec("proposed")} title={`Try new rates side by side, then adopt · FY ${fySel}`}
+            sub="The worksheets in steps 3 and 4 drop their results in here, or type rates yourself.  Blank means same as today.  Turn on the preview and managers see the proposed cost recovery next to today's on the Fee Report, each program's Summary tab and the Pricing tab.  Nothing staff see changes until you click Adopt.">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 items-end">
+              <label className="text-xs text-slate-700">Overhead (%)
+                <input type="number" step="0.1" value={fyRow.proposed_admin_overhead==null||fyRow.proposed_admin_overhead===""?"":parseFloat((fyRow.proposed_admin_overhead*100).toFixed(1))} placeholder={((parseFloat(fyRow.admin_overhead)||0)*100).toFixed(1)} onChange={e=>updateRow(fySel,"proposed_admin_overhead",e.target.value===""?"":(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-full mt-1"}/></label>
+              <label className="text-xs text-slate-700">Facility ($/hr)
+                <input type="number" step="0.01" value={fyRow.proposed_facility_rate??""} placeholder={String(fyRow.facility_rate??3)} onChange={e=>updateRow(fySel,"proposed_facility_rate",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
+              <label className="text-xs text-slate-700">Infrastructure ($/hr)
+                <input type="number" step="0.01" value={fyRow.proposed_capital_rate_per_hr??""} placeholder={String(fyRow.capital_rate_per_hr??0)} onChange={e=>updateRow(fySel,"proposed_capital_rate_per_hr",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-2">
+                <input type="checkbox" checked={fyRow.proposed_use_staff_costs!==false} onChange={e=>updateRow(fySel,"proposed_use_staff_costs",e.target.checked)}/>
+                Use loaded staff costs
+              </label>
+              <label className="flex items-center gap-2 text-xs font-bold cursor-pointer pb-2" style={{color:fyRow.compare_enabled?"#8A5E00":"#5C462B"}}>
+                <input type="checkbox" checked={!!fyRow.compare_enabled} onChange={e=>updateRow(fySel,"compare_enabled",e.target.checked)}/>
+                Show the preview to managers
+              </label>
+            </div>
+            {(()=>{
+              const cur=fyProgs.reduce((t,p)=>{const c=calcCR(p,"act_");return {rev:t.rev+c.revenue,cost:t.cost+c.total};},{rev:0,cost:0});
+              const pr=fyProgs.reduce((t,p)=>{const c=calcCR(p,"act_","proposed");return {cost:t.cost+c.total};},{cost:0});
+              const withAct=fyProgs.filter(p=>calcCR(p,"act_").total>0).length;
+              if(!withAct) return null;
+              return (
+                <div className="mt-3 rounded px-3 py-2 text-xs grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4" style={{background:"#FBF4E6",color:"#3d2b1a"}}>
+                  <div><div className="text-slate-500">Programs with actuals</div><div className="font-mono font-bold">{withAct}</div></div>
+                  <div><div className="text-slate-500">Total cost, current method</div><div className="font-mono font-bold">{$(cur.cost)}</div></div>
+                  <div><div className="text-slate-500">Total cost, proposed</div><div className="font-mono font-bold" style={{color:"#8A5E00"}}>{$(pr.cost)}</div></div>
+                  <div><div className="text-slate-500">Overall CR, current → proposed</div><div className="font-mono font-bold">{cur.cost>0?(cur.rev/cur.cost*100).toFixed(1):"0"}% → <span style={{color:"#8A5E00"}}>{pr.cost>0?(cur.rev/pr.cost*100).toFixed(1):"0"}%</span></div></div>
+                </div>
+              );
+            })()}
+            <div className="flex items-center gap-2 mt-3 flex-wrap">
+              <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#84BD00",color:"#fff",borderRadius:"2px",border:"none"}}>Save proposed rates (preview only)</button>
+              <button onClick={()=>{
+                  if(!window.__adoptConfirm||window.__adoptConfirm!==fySel){window.__adoptConfirm=fySel;flash("Click Adopt again to make the proposed rates the current method for FY "+fySel);return;}
+                  window.__adoptConfirm=null;
+                  const pc=getFyConfig(fySel,"proposed");
+                  saveRow(fyRow,{admin_overhead:pc.adminOverhead,facility_rate:pc.facilityRate,capital_rate_per_hr:pc.capitalRate,capital_in_total:pc.capitalRate>0?true:!!fyRow.capital_in_total,use_staff_costs:pc.useStaffCosts,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null});
+                }} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#E35205",borderRadius:"2px",border:"1px solid #E35205"}}>Adopt proposed as current method</button>
+              <span className="text-xs" style={{color:"#8A7A6A"}}>Adopting replaces the current rates for this FY and turns the preview off.  Every program recalculates.</span>
+            </div>
+          </Section>
+
         </>
       )}
     </div>
@@ -9106,7 +9183,8 @@ const SURVEY_WEEKS_PER_YEAR=48;
 //       hpw = hours a week × weeks (no standard) · hours = hours entered directly · fixed = hours per program
 const PROGRAM_DRIVERS=[
   {key:"sessions",   label:"Classes or sessions set up",          hint:"Each class, session or event built in SmartRec this year",            mode:"count",   std:1.5, unit:"hrs each"},
-  {key:"hires",      label:"Instructors or part time staff hired or renewed", hint:"Posting, interview, paperwork, first day", mode:"count",   std:3,   unit:"hrs each"},
+  {key:"hires_new",  label:"New instructors or part time staff you hired", hint:"First time hires only: posting, screening, interview, paperwork, orientation", mode:"count", std:3, unit:"hrs each"},
+  {key:"hires_return",label:"Returning staff or instructors you brought back", hint:"Rehire paperwork, availability, scheduling, check in", mode:"count", std:0.75, unit:"hrs each"},
   {key:"weeks",      label:"Weeks it ran",                        hint:"All sessions in this fiscal year added together",                     mode:"weeks"},
   {key:"onsite_hpw", label:"Your hours a week while it ran",      hint:"Supervision, visits, instructor and parent contact, problems",        mode:"hpw"},
   {key:"pt_supervised",label:"Part time staff supervised while it ran",hint:"Headcount; charged per person per week",                       mode:"perweek", std:0.5, unit:"hrs per person per week"},
@@ -9122,10 +9200,11 @@ const PROGRAM_FIXED={key:"program_fixed",label:"Evaluation, report and budget li
 const BUCKET_DRIVERS=[
   {key:"meetings_hpw",     label:"Staff and department meetings",       hint:"Hours a week, across the year",                              mode:"hpw"},
   {key:"admin_hpw",        label:"Email and general administration",    hint:"Hours a week not tied to one program",                       mode:"hpw"},
-  {key:"mod_shifts",       label:"Building coverage or manager on duty shifts", hint:"Shifts per year",                                   mode:"count", std:4,   unit:"hrs each"},
+  {key:"customer_hpw",     label:"Customer calls, emails, refunds and complaints", hint:"Hours a week not tied to one program",          mode:"hpw"},
   {key:"district_events",  label:"District wide events worked",         hint:"BG Days, holiday events, another area's event",              mode:"count", std:10,  unit:"hrs each"},
-  {key:"brochure_cycles",  label:"Brochure cycles",                     hint:"Seasonal brochure rounds you contribute to",                 mode:"count", std:12,  unit:"hrs each"},
-  {key:"pt_hiring_general",label:"Part time staff hired outside a program", hint:"Front desk, seasonal pools, general hires",             mode:"count", std:3,   unit:"hrs each"},
+  {key:"brochure_cycles",  label:"Seasonal brochures you worked on",    hint:"Each seasonal brochure you wrote, edited or proofed listings for", mode:"count", std:12, unit:"hrs each"},
+  {key:"board_reports",    label:"Op report sections, board memos, committee write ups", hint:"Each one you wrote",                     mode:"count", std:2,   unit:"hrs each"},
+  {key:"pt_hiring_general",label:"Part time staff hired outside a program", hint:"Seasonal pools of staff, general hires",                mode:"count", std:3,   unit:"hrs each"},
   {key:"training_days",    label:"Training, conference and certification days", hint:"IPRA, IAPD, CPR, safety",                           mode:"count", std:8,   unit:"hrs each"},
   {key:"community_meetings",label:"Community, partner and committee meetings", hint:"Schools, the Village, associations, advisory groups", mode:"count", std:1.5, unit:"hrs each"},
   {key:"other_hours",      label:"Other",                               hint:"Hours per year; say what in the notes",                      mode:"hours"},
@@ -9167,6 +9246,31 @@ function surveyPrograms(programs,name,fy){
       role:staffKey(p.staff_name)===k?"primary":"co",
       current_pct:(()=>{const w=programWorkload(p);return staffKey(p.staff_name)===k?w.primary:w.co;})()}))
     .sort((a,b)=>a.program_name.localeCompare(b.program_name));
+}
+
+const SURVEY_INPUT_CLS="text-sm rounded border border-slate-200 px-2 py-1 text-right focus:outline-none focus:ring-1 focus:ring-blue-300";
+const surveyStdText=d=>d.mode==="hpw"?"hrs a week":d.mode==="hours"?"hours":d.mode==="weeks"?"weeks":`${stdHours(d.key)} ${d.unit}`;
+// One driver row: count box, district standard, optional own time per one, hours.
+// Defined at module level on purpose: a component declared inside its parent is
+// rebuilt on every keystroke, which drops focus after one digit.
+function SurveyDriverRow({d,value,onChange,estValue,onEst,hoursOut,disabled}){
+  const cls=SURVEY_INPUT_CLS;
+  return (
+    <div className="flex items-center gap-2 py-1.5 border-t border-slate-50 flex-wrap">
+      <div className="flex-1 min-w-[220px]">
+        <div className="text-sm text-slate-800">{d.label}</div>
+        <div className="text-xs text-slate-500">{d.hint}</div>
+      </div>
+      <input type="number" min={0} step={d.mode==="hpw"?"0.5":"1"} disabled={disabled} value={value??""} placeholder="0" onChange={e=>onChange(e.target.value)} className={cls+" w-20"}/>
+      <span className="text-xs text-slate-500 w-32">{surveyStdText(d)}</span>
+      {d.std!=null?(
+        <span className="w-28" title="Optional.  If one of these takes you more or less time than the district standard, type your own hours per one here.  Blank means the standard is used.">
+          <input type="number" min={0} step="0.25" disabled={disabled} value={estValue??""} placeholder={`std ${stdHours(d.key)}`} onChange={e=>onEst(e.target.value)} className={cls+" w-24"} style={{borderStyle:"dashed"}}/>
+        </span>
+      ):<span className="w-28"/>}
+      <span className="font-mono text-sm w-16 text-right" style={{color:"#007A99"}}>{hoursOut!=null?Math.round(hoursOut).toLocaleString():""}</span>
+    </div>
+  );
 }
 
 function TimeSurveyTab({db,programs=[],staffName="",isManager=false,onApplied}){
@@ -9369,27 +9473,8 @@ function TimeSurveyTab({db,programs=[],staffName="",isManager=false,onApplied}){
     const c=s==="applied"?["#EEF5E0","#4A6B00","Applied"]:s==="submitted"?["#E6F6FB","#007A99","Submitted"]:["#F5F3EE","#8A7A6A","Draft"];
     return <span className="text-xs font-bold px-2 py-0.5 rounded" style={{background:c[0],color:c[1]}}>{c[2]}</span>;
   };
-  const inputCls="text-sm rounded border border-slate-200 px-2 py-1 text-right focus:outline-none focus:ring-1 focus:ring-blue-300";
+  const inputCls=SURVEY_INPUT_CLS;
   const hrs=h=>Math.round(h).toLocaleString();
-  const fmtStd=d=>d.mode==="hpw"?"hrs a week":d.mode==="hours"?"hours":d.mode==="weeks"?"weeks":`${stdHours(d.key)} ${d.unit}`;
-
-  // One driver row: count box, standard hint, optional own estimate
-  const DriverRow=({d,value,onChange,estValue,onEst,hoursOut})=>(
-    <div className="flex items-center gap-2 py-1.5 border-t border-slate-50 flex-wrap">
-      <div className="flex-1 min-w-[220px]">
-        <div className="text-sm text-slate-800">{d.label}</div>
-        <div className="text-xs text-slate-500">{d.hint}</div>
-      </div>
-      <input type="number" min={0} step={d.mode==="hpw"?"0.5":"1"} disabled={!canEdit} value={value??""} placeholder="0" onChange={e=>onChange(e.target.value)} className={inputCls+" w-20"}/>
-      <span className="text-xs text-slate-500 w-36">{fmtStd(d)}</span>
-      {d.std!=null?(
-        <span className="flex items-center gap-1 text-xs text-slate-500" title="Optional: how long does one of these take you?  Leave blank to use the standard.">
-          mine: <input type="number" min={0} step="0.25" disabled={!canEdit} value={estValue??""} placeholder={String(stdHours(d.key))} onChange={e=>onEst(e.target.value)} className={inputCls+" w-16"}/>
-        </span>
-      ):<span className="w-24"/>}
-      <span className="font-mono text-sm w-16 text-right" style={{color:"#007A99"}}>{hoursOut!=null?hrs(hoursOut):""}</span>
-    </div>
-  );
 
   if(!loaded||!draft) return <div className="p-6 text-sm text-slate-500">Loading…</div>;
 
@@ -9399,7 +9484,7 @@ function TimeSurveyTab({db,programs=[],staffName="",isManager=false,onApplied}){
         <div>
           <div className="text-xs font-bold uppercase tracking-widest" style={{color:"#5C462B"}}>Staff Time Survey · FY {effFY}</div>
           <div className="text-xs mt-0.5 max-w-3xl" style={{color:"#8A7A6A"}}>
-            Count things; the app does the hours.  Open each program and enter how many sessions you set up, people you hired, weeks it ran and so on.  Each count is multiplied by a district time standard (shown in grey).  If one of those takes you longer or shorter than the standard, put your own number in the "mine" box.  Then the work that is not tied to one program.  The total needs to land within 5% of your working year.  Nothing changes on any program until a manager applies the survey.
+            Count things; the app does the hours.  Open each program and enter how many sessions you set up, people you hired, weeks it ran and so on.  Each count is multiplied by a district time standard, the same for everyone, shown in grey.  The dashed "your time per one" box is optional: leave it blank unless one of those things takes you clearly more or less time than the standard, and then type your own hours per one.  Then fill in the work that is not tied to one program.  The total needs to land within 5% of your working year.  Nothing changes on any program until a manager applies the survey.
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -9535,11 +9620,11 @@ function TimeSurveyTab({db,programs=[],staffName="",isManager=false,onApplied}){
                     </button>
                     {open&&(
                       <div className="px-4 pb-3" style={{background:"#FBFDFE"}}>
-                        <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 pb-1 flex-wrap"><span className="flex-1 min-w-[220px]">How many this year</span><span className="w-20 text-right">count</span><span className="w-36">standard</span><span className="w-24">yours</span><span className="w-16 text-right">hours</span></div>
+                        <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 pb-1 flex-wrap"><span className="flex-1 min-w-[220px]">How many this year</span><span className="w-20 text-right">count</span><span className="w-32">district standard</span><span className="w-28" title="Optional.  Only fill this in if one of these takes you more or less time than the standard.">your time per one</span><span className="w-16 text-right">hours</span></div>
                         {PROGRAM_DRIVERS.map(d=>(
-                          <DriverRow key={d.key} d={d} value={counts[d.key]} onChange={v=>setCount(p.program_id,d.key,v)} estValue={draft.estimates[d.key]} onEst={v=>setEst(d.key,v)} hoursOut={d.mode==="weeks"?null:driverHours(d,counts,draft.estimates)}/>
+                          <SurveyDriverRow key={d.key} d={d} disabled={!canEdit} value={counts[d.key]} onChange={v=>setCount(p.program_id,d.key,v)} estValue={draft.estimates[d.key]} onEst={v=>setEst(d.key,v)} hoursOut={d.mode==="weeks"?null:driverHours(d,counts,draft.estimates)}/>
                         ))}
-                        <div className="flex items-center gap-2 py-1.5 border-t border-slate-50 text-xs text-slate-600"><span className="flex-1">{PROGRAM_FIXED.label}</span><span className="w-36">{stdHours(PROGRAM_FIXED.key)} hrs</span><span className="flex items-center gap-1 w-24">mine: <input type="number" min={0} step="0.5" disabled={!canEdit} value={draft.estimates[PROGRAM_FIXED.key]??""} placeholder={String(stdHours(PROGRAM_FIXED.key))} onChange={e=>setEst(PROGRAM_FIXED.key,e.target.value)} className={inputCls+" w-16"}/></span><span className="font-mono w-16 text-right" style={{color:"#007A99"}}>{h>0?hrs(draft.estimates[PROGRAM_FIXED.key]!==""&&draft.estimates[PROGRAM_FIXED.key]!=null?parseFloat(draft.estimates[PROGRAM_FIXED.key]):stdHours(PROGRAM_FIXED.key)):""}</span></div>
+                        <div className="flex items-center gap-2 py-1.5 border-t border-slate-50 text-xs text-slate-600"><span className="flex-1">{PROGRAM_FIXED.label}</span><span className="w-32">{stdHours(PROGRAM_FIXED.key)} hrs</span><span className="w-28"><input type="number" min={0} step="0.5" disabled={!canEdit} value={draft.estimates[PROGRAM_FIXED.key]??""} placeholder={`std ${stdHours(PROGRAM_FIXED.key)}`} onChange={e=>setEst(PROGRAM_FIXED.key,e.target.value)} className={inputCls+" w-24"} style={{borderStyle:"dashed"}}/></span><span className="font-mono w-16 text-right" style={{color:"#007A99"}}>{h>0?hrs(draft.estimates[PROGRAM_FIXED.key]!==""&&draft.estimates[PROGRAM_FIXED.key]!=null?parseFloat(draft.estimates[PROGRAM_FIXED.key]):stdHours(PROGRAM_FIXED.key)):""}</span></div>
                       </div>
                     )}
                   </div>
@@ -9552,9 +9637,9 @@ function TimeSurveyTab({db,programs=[],staffName="",isManager=false,onApplied}){
           <div>
             <div className="text-xs font-bold uppercase tracking-widest text-slate-700 mb-2">Work not tied to one program · {hrs(bucketTotal)} hours · {pctOf(bucketTotal).toFixed(1)}% of your year</div>
             <div className="rounded border border-slate-100 px-4 pb-2">
-              <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 pb-1 flex-wrap"><span className="flex-1 min-w-[220px]">How many this year</span><span className="w-20 text-right">count</span><span className="w-36">standard</span><span className="w-24">yours</span><span className="w-16 text-right">hours</span></div>
+              <div className="flex items-center gap-2 text-xs text-slate-500 pt-2 pb-1 flex-wrap"><span className="flex-1 min-w-[220px]">How many this year</span><span className="w-20 text-right">count</span><span className="w-32">district standard</span><span className="w-28" title="Optional.  Only fill this in if one of these takes you more or less time than the standard.">your time per one</span><span className="w-16 text-right">hours</span></div>
               {BUCKET_DRIVERS.map(d=>(
-                <DriverRow key={d.key} d={d} value={draft.buckets[d.key]} onChange={v=>setBucket(d.key,v)} estValue={draft.estimates[d.key]} onEst={v=>setEst(d.key,v)} hoursOut={driverHours(d,draft.buckets,draft.estimates)}/>
+                <SurveyDriverRow key={d.key} d={d} disabled={!canEdit} value={draft.buckets[d.key]} onChange={v=>setBucket(d.key,v)} estValue={draft.estimates[d.key]} onEst={v=>setEst(d.key,v)} hoursOut={driverHours(d,draft.buckets,draft.estimates)}/>
               ))}
               <input disabled={!canEdit} value={draft.other_label} onChange={e=>setField("other_label",e.target.value)} placeholder="What is the other work?" className="mt-1 w-full text-sm rounded border border-slate-200 px-2 py-1"/>
             </div>
@@ -10022,6 +10107,17 @@ function CapacityCalculator() {
 // ErrorBoundary wraps the whole app so a runtime error shows a message instead of a blank screen
 export default function App(){ return <ErrorBoundary><AppInner/></ErrorBoundary>; }
 
+// When a program is copied forward to a later fiscal year, the fee decided on the
+// Master Fee Report becomes the new year's fee and the decision fields reset.
+function rollFeeForward(base, source, year){
+  const later = toFY(year) && toFY(source.year) && toFY(year) > toFY(source.year);
+  if(!later) return base;
+  const out={...base};
+  if(source.fee_next!=null&&source.fee_next!==""){ out.fee=parseFloat(source.fee_next)||0; if(source.fee_next_nonres!=null&&source.fee_next_nonres!=="") out.fee_ood=parseFloat(source.fee_next_nonres)||null; }
+  out.fee_next=null; out.fee_next_nonres=null; out.fee_note="";
+  return out;
+}
+
 function AppInner() {
   const [tab,setTab]                       = useState("dashboard");
   const [programs,setPrograms]             = useState([]);
@@ -10030,6 +10126,11 @@ function AppInner() {
   const [dupProgram,setDupProgram]         = useState(null);
   const [showBulkDup,setShowBulkDup]       = useState(false);
   const [reviewTarget,setReviewTarget]     = useState(null);   // program whose reviews to show after "Program Reviews →"
+  const [reviewVisited,setReviewVisited]   = useState(false);  // once visited, Program Review stays mounted (hidden) so you return to the exact review and step you left
+  const [cameFromReview,setCameFromReview] = useState(false);  // program form opened from a review: show "Back to review" and return there after Save
+  useEffect(()=>{ if(tab==="review") setReviewVisited(true); },[tab]);
+  const openProgramFromReview = p=>{ setReviewTarget(null); setCameFromReview(true); setEditingProgram(p); setAddingProgram(false); setTab("programs"); };
+  const backToReview = ()=>{ setEditingProgram(null); setAddingProgram(false); setCameFromReview(false); setTab("review"); };
   // Persisted Programs list filters — survive program open/close
   const currentFY = (()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
   const [plFilters,setPlFilters]           = useState({staff:new Set(),area:new Set(),season:new Set(),year:new Set([currentFY])});
@@ -10045,7 +10146,10 @@ function AppInner() {
   const effectiveManager = isManager && viewAsManager;
 
   const fetchAll = useCallback(async(attempt=1)=>{
-    setLoading(true);
+    // Only the first load shows the full page "Loading" screen.  Later refreshes
+    // (after a save) update the data in place so the screen you are on, its
+    // scroll position and anything you were typing all stay put.
+    if(!_loadedOnce) setLoading(true);
     setError(null);
     const timeout = new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),10000));
     try {
@@ -10080,6 +10184,7 @@ function AppInner() {
           return prog;
         });
       setPrograms(normalized.filter(p=>!p.is_deleted));
+      _loadedOnce=true;
     } catch(err) {
       if(attempt < 3) {
         setTimeout(()=>fetchAll(attempt+1), 2000*attempt);
@@ -10105,7 +10210,8 @@ function AppInner() {
         const{error:e}=await supabase.from("programs").update(data).eq("id",data.id);
         if(e) throw e;
         await fetchAll(); setReturnToYear(toFY(data.year));
-        setEditingProgram(null); setAddingProgram(false); setTab("programs");
+        if(cameFromReview){ backToReview(); }
+        else { setEditingProgram(null); setAddingProgram(false); setTab("programs"); }
       } else {
         const{data:inserted,error:e}=await supabase.from("programs").insert(data).select().single();
         if(e) throw e;
@@ -10184,7 +10290,7 @@ function AppInner() {
       delete base.id; delete base.created_at;
       const actClear = {act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0};
       const antClear = carry ? {} : {ant_capacity:0,ant_enrollment:0,ant_revenue:0,ant_personnel:0,ant_commodities:0,ant_contractuals:0,ant_other1:0,ant_other2:0,ant_facility_hours:0,ant_program_type:"",ant_custom_workload:0};
-      const{error:e}=await supabase.from("programs").insert({...base,...actClear,...antClear,season,year});
+      const{error:e}=await supabase.from("programs").insert({...rollFeeForward(base,source,year),...actClear,...antClear,season,year});
       if(e) throw e;
       await fetchAll(); setDupProgram(null); setEditingProgram(null); setAddingProgram(false); setTab("programs");
     } catch(e){ setError("Failed to duplicate: "+(e.message||"unknown error")); }
@@ -10200,7 +10306,7 @@ function AppInner() {
         delete base.id; delete base.created_at;
         const actClear = {act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0};
         const antClear = carry ? {} : {ant_capacity:0,ant_enrollment:0,ant_revenue:0,ant_personnel:0,ant_commodities:0,ant_contractuals:0,ant_other1:0,ant_other2:0,ant_facility_hours:0,ant_program_type:"",ant_custom_workload:0};
-        return {...base,...actClear,...antClear,season,year};
+        return {...rollFeeForward(base,source,year),...actClear,...antClear,season,year};
       });
       const{error:e}=await supabase.from("programs").insert(inserts);
       if(e) throw e;
@@ -10218,10 +10324,6 @@ function AppInner() {
     ...(effectiveManager||surveyOpen?[{id:"survey",label:"Time Survey"}]:[]),
     {id:"history",label:"Multi-Season"},
     {id:"kpi",label:"Guide & Resources"},
-    ...(effectiveManager?[
-      {id:"access",label:"Staff Access"},
-      {id:"config",label:"Formula Config"},
-    ]:[]),
   ];
   const showingForm = editingProgram||addingProgram;
 
@@ -10270,7 +10372,7 @@ function AppInner() {
       <nav style={{backgroundColor:"#ffffff",borderBottom:"1px solid rgba(92,70,43,0.10)"}}>
         <div className="max-w-5xl mx-auto flex gap-0 px-4 overflow-x-auto">
           {tabs.map(t=>(
-            <button key={t.id} onClick={()=>{setTab(t.id);setEditingProgram(null);setAddingProgram(false);setReviewTarget(null);}}
+            <button key={t.id} onClick={()=>{setTab(t.id);setEditingProgram(null);setAddingProgram(false);setReviewTarget(null);setCameFromReview(false);}}
               className="px-4 py-3 text-xs font-bold whitespace-nowrap transition"
               style={{
                 letterSpacing:"0.10em",
@@ -10323,8 +10425,9 @@ function AppInner() {
                 onDelete={handleDeleteProgram}
                 onArchive={handleArchiveProgram}
                 onDuplicate={p=>setDupProgram(p)}
-                onOpenReviews={p=>{setReviewTarget(p);setEditingProgram(null);setAddingProgram(false);setTab("review");}}
-                onCancel={()=>{if(editingProgram?.year) setReturnToYear(toFY(editingProgram.year));setEditingProgram(null);setAddingProgram(false);}}
+                onOpenReviews={p=>{setReviewTarget(p);setEditingProgram(null);setAddingProgram(false);setCameFromReview(false);setTab("review");}}
+                onBackToReview={cameFromReview?backToReview:null}
+                onCancel={()=>{if(cameFromReview){backToReview();return;} if(editingProgram?.year) setReturnToYear(toFY(editingProgram.year));setEditingProgram(null);setAddingProgram(false);}}
                 saving={saving}/>
             )}
             {tab==="history"&&(
@@ -10333,16 +10436,12 @@ function AppInner() {
             {tab==="kpi"&&<Reference isManager={effectiveManager} db={supabase} programs={programs} staffName={staffName}
               onConfigChanged={()=>fetchAll()}
               onOpenProgram={p=>{setReviewTarget(null);setEditingProgram(p);setAddingProgram(false);setTab("programs");}}/>}
-            {tab==="review"&&(
-              <ProgramReviewSection db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager}
-                targetProgram={reviewTarget}
-                onOpenProgram={p=>{setReviewTarget(null);setEditingProgram(p);setAddingProgram(false);setTab("programs");}}/>
-            )}
-            {tab==="access"&&effectiveManager&&(
-              <StaffPinAdmin db={supabase} staffName={staffName} programs={programs}/>
-            )}
-            {tab==="config"&&effectiveManager&&(
-              <FYConfigPanel db={supabase} isManager={effectiveManager} programs={programs} staffName={staffName} onChanged={()=>fetchAll()}/>
+            {reviewVisited&&(
+              <div style={tab==="review"?undefined:{display:"none"}}>
+                <ProgramReviewSection db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager}
+                  targetProgram={reviewTarget}
+                  onOpenProgram={openProgramFromReview}/>
+              </div>
             )}
             {tab==="survey"&&(
               <TimeSurveyTab db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager} onApplied={()=>fetchAll()}/>
