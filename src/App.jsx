@@ -4524,7 +4524,8 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
 
   const AGE_GROUPS=["All Ages","Early Childhood (0–5)","Children (6–12)","Youth (13–17)","Young Adults (18–34)","Adults (35–54)","Older Adults (55–64)","Seniors (65+)","Multigenerational / Family","Adaptive / Inclusive","Workforce / Special Interest"];
   const AREAS=["Adult General","Adult Sports","Aquatics","Camps","Clubhouse","Dance","Fitness","Golf Dome","Museum","Performing Arts","Seniors","Special Events","Youth General","Youth Sports","Other"];
-  const SEASONS_LIST=["Spring","Summer","Fall","Winter","Annual","Year-Round"];
+  const SEASONS_LIST=[...SEASONS];   // same words as the program record ("All Year", not "Annual" / "Year-Round")
+  const seasonOptions=cur=>["",...SEASONS,...(cur&&!SEASONS.includes(cur)?[cur]:[])];   // keep an old saved value selectable
   const DECISIONS=["Continue","Adjust","Redesign","Expand","Pilot Again","Sunset Review"];
   // 110% gap actions, in the order they are tried
   const GAP_ACTIONS=[
@@ -4592,7 +4593,8 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
     const n=name.toLowerCase().trim();
     const cands=programs.filter(p=>p.name?.toLowerCase().trim()===n&&!p.is_archived&&!p.is_deleted&&String(p.year||"").slice(-2)===yr);
     if(!cands.length) return null;
-    if(season){const bySeason=cands.find(p=>p.season===season); if(bySeason) return bySeason;}
+    const norm=x=>["Annual","Year-Round","All Year","Year Round"].includes(x)?"All Year":x;
+    if(season){const bySeason=cands.find(p=>norm(p.season)===norm(season)); if(bySeason) return bySeason;}
     return cands[0];
   }
 
@@ -4612,7 +4614,10 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
       const cr=calcCR(match,"act_");
       setCrManual(false);
       setMatchedProgram(match);
-      setForm(prev=>({
+      setForm(prev=>{
+      const typed=v=>v!==""&&v!=null&&v!==0&&v!=="0";
+      const keep=(v,c)=>prev.is_quarterly&&typed(v)?v:c;
+      return ({
         ...prev,
         program_name:name,
         supervisor:prev.supervisor||match.staff_name||"",
@@ -4620,15 +4625,17 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
         // The reviewer's season choice wins; only fill it in when blank
         season:prev.season||match.season||"",
         classification:match.classification||prev.classification,
-        // Progress check-ins: staff type the period's own revenue and costs — leave those blank
-        fill_rate:prev.is_quarterly?prev.fill_rate:(kpis.fillRate?Math.round(kpis.fillRate*100):""),
-        cost_recovery:prev.is_quarterly?prev.cost_recovery:(kpis.costRecovery?Math.round(kpis.costRecovery*100):""),
-        revenue:prev.is_quarterly?prev.revenue:(Math.round(cr.revenue)||""),
-        direct_costs:prev.is_quarterly?prev.direct_costs:(Math.round(cr.total)||""),
+        // Full reviews always take the program's figures.  Progress check-ins start from
+        // the program's actuals to date as well, but never overwrite a figure already
+        // typed for the quarter (the check-in's own numbers stay as written).
+        fill_rate:keep(prev.fill_rate,(kpis.fillRate?Math.round(kpis.fillRate*100):"")),
+        cost_recovery:keep(prev.cost_recovery,(kpis.costRecovery?Math.round(kpis.costRecovery*100):"")),
+        revenue:keep(prev.revenue,(Math.round(cr.revenue)||"")),
+        direct_costs:keep(prev.direct_costs,(Math.round(cr.total)||"")),
         // actuals — participation
-        enrollment:src.act_enrollment||"",
-        capacity:src.act_capacity||"",
-        waitlist:src.waitlist!=null?src.waitlist:"",
+        enrollment:keep(prev.enrollment,src.act_enrollment||""),
+        capacity:keep(prev.capacity,src.act_capacity||""),
+        waitlist:keep(prev.waitlist,src.waitlist!=null?src.waitlist:""),
         // quality & trend
         nps:match.nps||"",
         trend:match.trend||"Stable",
@@ -4645,7 +4652,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
           }).length;
           return weakSeasons>3?"3+":String(weakSeasons);
         })(),
-      }));
+      });});
     } else {
       setMatchedProgram(null);
     }
@@ -4670,9 +4677,9 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
 
   // Re-match when the reviewer changes Season or Fiscal Year after typing the name,
   // so the actuals always come from the record for the season being reviewed.
-  // Progress check-ins keep their hand-entered figures.
+  // Progress check-ins keep anything already typed; only blank figures are filled.
   useEffect(()=>{
-    if(!form.program_name||form.is_quarterly) return;
+    if(!form.program_name) return;
     if(!programs||!programs.length) return;
     const m=findProgramFor(form.program_name,form.fy,form.season);
     if(m&&m.id!==matchedProgram?.id) handleProgramName(form.program_name,form.fy,form.season);
@@ -5511,7 +5518,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Season</label>
               <select value={form.season} onChange={e=>s("season",e.target.value)} className="w-full text-sm rounded-lg border border-slate-200 px-3 py-2 bg-white">
-                {["","Spring","Summer","Fall","Winter","Annual","Year-Round"].map(o=><option key={o}>{o}</option>)}
+                {seasonOptions(form.season).map(o=><option key={o}>{o}</option>)}
               </select>
             </div>
             <div>
@@ -5603,7 +5610,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
                       <span>Revenue: <b>{dollar(actCR.revenue)}</b></span>
                       <span>Total Program Cost: <b>{dollar(Math.round(actCR.total))}</b></span>
                       {src.act_enrollment>0&&<span>Enrolled: <b>{src.act_enrollment}/{src.act_capacity||"—"}</b></span>}
-                      {!form.is_quarterly&&<span className="text-blue-500">All fields pre-filled ↓</span>}
+                      {!form.is_quarterly&&<span className="text-blue-500">All fields pre-filled ↓</span>}{form.is_quarterly&&<span className="text-blue-500">Pre-filled from the program's actuals to date; change any figure to this quarter's if it differs ↓</span>}
                       {onOpenProgram&&<button type="button" onClick={()=>onOpenProgram(matchedProgram)} className="font-bold underline" style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}} title="Open the program record.  Your review stays where it is; use Back to review to return.">Open program →</button>}
                     </div>
                     {usedSessions&&<div className="text-blue-600">Umbrella program with no actuals of its own — numbers above are rolled up from its individual classes/sessions.</div>}
@@ -5621,7 +5628,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {inp("Supervisor","supervisor","text",null,true)}
               {inp("Program Area","area",null,[""].concat(AREAS))}
-              {inp("Season","season",null,SEASONS_LIST)}
+              {inp("Season","season",null,seasonOptions(form.season).filter(Boolean))}
               {inp("Fiscal Year","fy",null,ADMIN_FYS)}
               {inp("Review Date","review_date","date")}
               {inp("Classification","classification",null,CLASSIFICATIONS)}
@@ -5633,7 +5640,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
             {(
               <div className="rounded-lg border border-slate-200 p-4 space-y-3" style={{background:"#f8fafc"}}>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={!!form.is_quarterly} onChange={e=>s("is_quarterly",e.target.checked)} className="w-4 h-4"/>
+                  <input type="checkbox" checked={!!form.is_quarterly} onChange={e=>{s("is_quarterly",e.target.checked); if(e.target.checked&&form.program_name) setTimeout(()=>handleProgramName(form.program_name,form.fy,form.season),0);}} className="w-4 h-4"/>
                   <span className="text-sm font-semibold text-slate-800">This is a progress check-in</span>
                   <span className="text-xs text-slate-500">(quarterly or ongoing — not a full annual review)</span>
                 </label>
@@ -6574,10 +6581,17 @@ function calcSuggestedFee(crPct, target, cr, currentFee) {
   // Subsidized categories (Open Access, Community Events) are meant to run below
   // 100% — the board has chosen to fund them.  Never suggest a fee increase.
   if (target.expectSubsidy) return {fee:null, reason:"subsidy"};
+  // The fee base is the entered fee when there is one, else revenue per participant.
+  // A target fee is the base scaled by the gap in cost recovery: base × target ÷ CR.
+  // That holds whether the fee is per class, per week or per season, because
+  // revenue moves with price when every price point moves together.  When there is
+  // no entered fee the base is revenue per participant, and base × target ÷ CR is
+  // exactly target × total cost ÷ enrollment, the per participant formula.
+  const base = currentFee > 0 ? currentFee : (cr.revenue / enrollment);
+  const feeAt = pct => (crPct > 0 && base > 0) ? base * pct / crPct : (pct * totalCost) / enrollment;
   if (crPct < target.lo) {
     // Below floor: raise to floor
-    const needed = Math.ceil((target.lo * totalCost) / enrollment);
-    return {fee: needed, reason:"below-floor"};
+    return {fee: Math.ceil(feeAt(target.lo)), reason:"below-floor"};
   }
   if (crPct > target.hi && target.hi > 0) {
     // Above ceiling: hold
@@ -6585,12 +6599,9 @@ function calcSuggestedFee(crPct, target, cr, currentFee) {
   }
   // Within range (or subsidy target where hi===0): apply 3% increase
   // But cap so we don't push CR past the ceiling
-  const base = currentFee > 0 ? currentFee : (cr.revenue / enrollment);
   const increased = base * 1.03;
   if (target.hi > 0) {
-    // What fee would exactly hit the ceiling?
-    const ceilFee = (target.hi * totalCost) / enrollment;
-    const capped = Math.min(increased, ceilFee);
+    const capped = Math.min(increased, feeAt(target.hi));
     return {fee: Math.ceil(capped), reason:"in-range"};
   }
   // Subsidy programs (hi===0): 3% on the fee if it has one, else no suggestion
@@ -6640,8 +6651,12 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
   const $$ = n => "$"+(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
   const pc = n => ((n||0)*100).toFixed(1)+"%";
   const feeBase = currentFee>0 ? currentFee : revPerPart;
-  const floorFee = target && cr.enrollment>0 ? Math.ceil((target.lo*cr.total)/cr.enrollment) : null;
-  const ceilFee  = target && target.hi>0 && cr.enrollment>0 ? (target.hi*cr.total)/cr.enrollment : null;
+  const scaled   = currentFee>0 && cr.crPct>0;   // a fee is entered: scale it by the cost recovery gap (works for per class / per season fees)
+  const floorFee = target && cr.enrollment>0 ? Math.ceil(scaled ? currentFee*target.lo/cr.crPct : (target.lo*cr.total)/cr.enrollment) : null;
+  const ceilFee  = target && target.hi>0 && cr.enrollment>0 ? (scaled ? currentFee*target.hi/cr.crPct : (target.hi*cr.total)/cr.enrollment) : null;
+  const feeFormula = pct => scaled
+    ? <>{$$(currentFee)} × {pc(pct)} ÷ {pc(cr.crPct)}</>
+    : <>{pc(pct)} × {$(cr.total)} ÷ {cr.enrollment}</>;
 
   const Line = ({label, calc, value, bold}) => (
     <div className="flex items-baseline gap-2 text-xs" style={{fontWeight:bold?700:400,color:bold?"#3d2b1a":"#5C462B"}}>
@@ -6654,8 +6669,8 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
   let feeStory;
   if (sugReason==="subsidy") feeStory = <>This category ({target?.label}) is meant to be subsidized by tax dollars.  The app never suggests a fee increase for it.  If you want it to recover more, that is a board level policy change, not a pricing fix.</>;
   else if (sugReason==="no-target") feeStory = <>No service category target, or no cost or enrollment data, so there is nothing to compare the fee against.</>;
-  else if (sugReason==="below-floor") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{pc(target.lo)} × {$(cr.total)} ÷ {cr.enrollment} = <b>{$$(floorFee)}</b></span> per participant{feeBase!=null&&<> ({(suggestedFee-feeBase)>=0?"+":""}{$$(suggestedFee-feeBase)} vs the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)})</>}.  This assumes enrollment stays at {cr.enrollment} and all revenue comes from fees.</>;
-  else if (sugReason==="in-range") feeStory = <>{pc(cr.crPct)} is inside the {target.label} band, so the app applies a 3% inflation increase: <span className="font-mono">{$$(feeBase)} × 1.03 = {$$(feeBase*1.03)}</span>{ceilFee!=null&&<>, capped at the fee that would hit the {pc(target.hi)} ceiling (<span className="font-mono">{pc(target.hi)} × {$(cr.total)} ÷ {cr.enrollment} = {$$(ceilFee)}</span>)</>}.  Result: <b>{$$(suggestedFee)}</b>.</>;
+  else if (sugReason==="below-floor") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{feeFormula(target.lo)} = <b>{$$(floorFee)}</b></span>{scaled?" (today's fee scaled by the gap in cost recovery, so it works for a per class, per week or per season fee)":" per participant"}{feeBase!=null&&<> ({(suggestedFee-feeBase)>=0?"+":""}{$$(suggestedFee-feeBase)} vs the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)})</>}.  This assumes enrollment stays at {cr.enrollment} and all revenue comes from fees.</>;
+  else if (sugReason==="in-range") feeStory = <>{pc(cr.crPct)} is inside the {target.label} band, so the app applies a 3% inflation increase: <span className="font-mono">{$$(feeBase)} × 1.03 = {$$(feeBase*1.03)}</span>{ceilFee!=null&&<>, capped at the fee that would hit the {pc(target.hi)} ceiling (<span className="font-mono">{feeFormula(target.hi)} = {$$(ceilFee)}</span>)</>}.  Result: <b>{$$(suggestedFee)}</b>.</>;
   else if (sugReason==="above-ceiling") feeStory = <>{pc(cr.crPct)} is above the {pc(target.hi)} ceiling.  The program is already over recovering, so the app says hold.  Consider whether the extra margin is intentional or whether the fee could come down to grow enrollment.</>;
   else feeStory = <>No actuals yet.  Enter actual revenue, enrollment and costs on the program's Actuals tab.</>;
 
@@ -6792,9 +6807,12 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     const feeNext    = p.fee_next==null||p.fee_next===""?null:parseFloat(p.fee_next);
     const feeNextOOD = p.fee_next_nonres==null||p.fee_next_nonres===""?null:parseFloat(p.fee_next_nonres);
     const decided    = feeNext!=null;
-    // Revenue effect of the decision, at this year's enrollment, against this year's fee (or rev/part when no fee)
-    const impact     = decided && feeBase!=null && feeBase>0 && cr.enrollment>0 ? (feeNext-feeBase)*cr.enrollment : null;
-    const nextCR     = decided && hasActuals && cr.total>0 ? (feeNext*cr.enrollment + (cr.revenue - (feeBase||0)*cr.enrollment)) / (cr.total*1.03) : null;  // next year cost +3%
+    // Revenue effect of the decision: this year's revenue scaled by the fee change
+    // (next ÷ current).  Works for per class, per week or per season fees; with no
+    // entered fee the base is revenue per participant and it equals next × enrollment.
+    const newRevenue = decided && feeBase!=null && feeBase>0 ? (cr.revenue>0 ? cr.revenue*(feeNext/feeBase) : feeNext*cr.enrollment) : null;
+    const impact     = newRevenue!=null ? newRevenue-cr.revenue : null;
+    const nextCR     = newRevenue!=null && hasActuals && cr.total>0 ? newRevenue/(cr.total*1.03) : null;  // next year cost +3%
     return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, sugReason, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, contractual:!!p.fee_contractual, note:p.fee_note||""};
   }),[activeProgs, ov]);
 
@@ -6925,7 +6943,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
           {label:"Revenue this FY", value:fmt$0(totalRevenue),                 color:"#00A9CE"},
           {label:"Need increase",   value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:"below target floor"},
           {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:"next FY fee entered"},
-          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"decisions × this FY enrollment"},
+          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"this FY revenue scaled by the fee change"},
           {label:"Check data",      value:String(needsCheck),                  color:needsCheck>0?"#8A5E00":"#4A6B00", sub:`${noData} with no actuals`},
         ].map(s=>(
           <div key={s.label} className="rounded p-3 text-center" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
@@ -7001,7 +7019,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
               <th style={{...thSt("next"),background:"#EEF5E0"}} onClick={()=>toggleSort("next")}>FY {nxt} fee R / OOD<Arr col="next"/></th>
               <th style={{...thSt(null),background:"#EEF5E0"}} title="Run by an outside contractor">Contr.</th>
               <th style={{...thSt(null),background:"#EEF5E0"}}>Comment for the board</th>
-              <th style={{...thSt("impact"),background:"#EEF5E0"}} onClick={()=>toggleSort("impact")} title="Next fee minus this year's fee, times this year's enrollment">Impact<Arr col="impact"/></th>
+              <th style={{...thSt("impact"),background:"#EEF5E0"}} onClick={()=>toggleSort("impact")} title="This year's revenue scaled by next fee ÷ this year's fee, minus this year's revenue">Impact<Arr col="impact"/></th>
             </tr>
           </thead>
           <tbody>
@@ -7084,8 +7102,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
 
       <div className="text-xs space-y-1" style={{color:"#A09080"}}>
         <div><b>How to use it.</b>  Work one area at a time.  For each program: check the ⚠ flags if any, look at CR% against the target band and the suggested fee, then type next year's fee (or click "use suggested" / "hold"), tick Contractual if an outside instructor runs it, and write the one line comment the board will read.  When every row in an area is decided, export the board layout CSV; it matches the Master Fee Report columns (program, this year's fee, next year's fee, contractual, comments) block by block.</div>
-        <div>Suggested fee rule: below the target floor → the fee that reaches the floor.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
-        <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is the decided fee minus this year's fee (or rev/part when no fee is entered) times this year's enrollment.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
+        <div>Suggested fee rule: below the target floor → the fee that reaches the floor.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
+        <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is this year's revenue scaled by the fee change (next fee ÷ this year's fee, or ÷ rev/part when no fee is entered), minus this year's revenue; it assumes enrollment holds.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
         {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Guide & Resources → Formula Config → step 5).  It is a preview only; targets and suggested fees still use the current method until a manager adopts it.</div>}
       </div>
     </div>
@@ -8023,10 +8041,10 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
       )}
 
             {sec==="allocation"&&(
-        <AllocationCalculator programs={programs} staffName={staffName} isManager={isManager} db={db}/>
+        <AllocationCalculator programs={programs} staffName={staffName} isManager={isManager} db={db} onApplied={onConfigChanged}/>
       )}
       {sec==="clubhouse"&&(
-        <ClubhouseAllocationTool db={db} programs={programs} staffName={staffName}/>
+        <ClubhouseAllocationTool db={db} programs={programs} staffName={staffName} onApplied={onConfigChanged}/>
       )}
       {sec==="feereport"&&(
         <FeeReportTab programs={programs} onOpenProgram={onOpenProgram}/>
@@ -10288,7 +10306,7 @@ function AppInner() {
     try {
       const base = cleanForDB(source);
       delete base.id; delete base.created_at;
-      const actClear = {act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0};
+      const actClear = {act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0,act_clubhouse_fee:0,clubhouse_alloc:null,clubhouse_alloc_act:null};
       const antClear = carry ? {} : {ant_capacity:0,ant_enrollment:0,ant_revenue:0,ant_personnel:0,ant_commodities:0,ant_contractuals:0,ant_other1:0,ant_other2:0,ant_facility_hours:0,ant_program_type:"",ant_custom_workload:0};
       const{error:e}=await supabase.from("programs").insert({...rollFeeForward(base,source,year),...actClear,...antClear,season,year});
       if(e) throw e;
@@ -10304,7 +10322,7 @@ function AppInner() {
       const inserts = sources.map(source=>{
         const base = cleanForDB(source);
         delete base.id; delete base.created_at;
-        const actClear = {act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0};
+        const actClear = {act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0,act_clubhouse_fee:0,clubhouse_alloc:null,clubhouse_alloc_act:null};
         const antClear = carry ? {} : {ant_capacity:0,ant_enrollment:0,ant_revenue:0,ant_personnel:0,ant_commodities:0,ant_contractuals:0,ant_other1:0,ant_other2:0,ant_facility_hours:0,ant_program_type:"",ant_custom_workload:0};
         return {...rollFeeForward(base,source,year),...actClear,...antClear,season,year};
       });
@@ -10515,7 +10533,7 @@ function StaffPinAdmin({db, staffName}) {
 }
 
 
-function AllocationCalculator({programs, staffName, isManager}) {
+function AllocationCalculator({programs, staffName, isManager, onApplied=null}) {
   const [season, setSeason]       = useState("all");
   const [year,   setYear]         = useState("all");
   const [acSearch, setAcSearch]   = useState("");
@@ -10610,6 +10628,7 @@ function AllocationCalculator({programs, staffName, isManager}) {
       } catch(ex) { status[row.id] = "error"; }
     }
     setApplyStatus(status);
+    if(onApplied){ try{ await onApplied(); } catch(ex){} }
     setApplying(false);
   }
 
@@ -10801,14 +10820,16 @@ function AllocationCalculator({programs, staffName, isManager}) {
 
 
 
-function ClubhouseAllocationTool({db,programs,staffName}){
+function ClubhouseAllocationTool({db,programs,staffName,onApplied=null}){
   const SITES = [
     "Country Meadows","Ivy Hall","Kildeer","Kilmer","Longfellow",
     "Meridian","Prairie","Pritchett","Tripp","Willow Grove",
   ];
+  // Default to the current fiscal year so every site maps to the same year's record
+  const thisFY=(()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
 
   const [season,setSeason]   = useState("all");
-  const [year,setYear]       = useState("all");
+  const [year,setYear]       = useState(YEARS.includes(thisFY)?thisFY:"all");
   const [which,setWhich]     = useState("budgeted");
   const [mode,setMode]       = useState("enrollment"); // "enrollment"|"manual"
   const [catTotals,setCatTotals] = useState(Object.fromEntries(CB_COST_CATEGORIES.map(c=>[c,""])));
@@ -10827,12 +10848,12 @@ function ClubhouseAllocationTool({db,programs,staffName}){
   // Find any previously saved snapshot across all clubhouse programs
   const savedSnapshots = useMemo(()=>{
     const snaps=[];
-    programs.filter(p=>p.area==="Clubhouse"&&!p.is_archived).forEach(p=>{
+    programs.filter(p=>p.area==="Clubhouse"&&!p.is_archived&&(year==="all"||toFY(p.year)===year)).forEach(p=>{
       const snap=which==="budgeted"?p.clubhouse_alloc:p.clubhouse_alloc_act;
-      if(snap&&snap.appliedAt) snaps.push({site:p.name,prog:p,snap});
+      if(snap&&snap.appliedAt) snaps.push({site:p.name+(year==="all"?` (FY ${toFY(p.year)})`:""),prog:p,snap});
     });
     return snaps.sort((a,b)=>new Date(b.snap.appliedAt)-new Date(a.snap.appliedAt));
-  },[programs,which]);
+  },[programs,which,year]);
 
   const px       = which==="budgeted" ? "ant_" : "act_";
   const feeField = which==="budgeted" ? "ant_clubhouse_fee" : "act_clubhouse_fee";
@@ -10880,6 +10901,9 @@ function ClubhouseAllocationTool({db,programs,staffName}){
   const grandTotal  = Object.values(catTotals).reduce((a,v)=>a+(parseFloat(v)||0),0);
   const totalBasis  = Object.values(siteBasis).reduce((a,v)=>a+(parseFloat(v)||0),0);
   const mappedCount = SITES.filter(s=>siteMap[s]).length;
+  // Sites that have a number entered but no program record picked.  Their share would
+  // be calculated and then silently dropped, so Apply is blocked until this is fixed.
+  const unmappedWithBasis = SITES.filter(s=>!siteMap[s] && (parseFloat(siteBasis[s])||0)>0);
   const pctValid    = mode==="manual" && Math.abs(totalBasis-100)<0.5;
   const enrValid    = mode==="enrollment" && totalBasis>0;
   const canCalc     = grandTotal>0 && (pctValid||enrValid) && mappedCount>0;
@@ -10931,6 +10955,10 @@ function ClubhouseAllocationTool({db,programs,staffName}){
 
   async function applyAll(force=false){
     if(!result) return;
+    if(unmappedWithBasis.length>0){
+      setErr(unmappedWithBasis.join(", ")+": a number is entered but no program record is selected in Step 3.  Pick the program record (or clear the number) and Calculate again.");
+      return;
+    }
     // Warn before overwriting existing values
     if(!force && sitesWithExistingFee.length>0){
       setShowOverwriteWarning(true);
@@ -10963,6 +10991,9 @@ function ClubhouseAllocationTool({db,programs,staffName}){
     }
     setApplyStatus(status);
     setLastApplied(now);
+    setShowLastSaved(true);
+    // Reload programs so the new fees show on the program records and in the panel above right away
+    if(onApplied){ try{ await onApplied(); } catch(ex){} }
     setApplying(false);
   }
 
@@ -11156,17 +11187,19 @@ function ClubhouseAllocationTool({db,programs,staffName}){
               const share=mode==="enrollment"
                 ?(totalBasis>0?basisVal/totalBasis:0)
                 :basisVal/100;
+              const needsMap=!siteMap[site]&&basisVal>0;
               return(
-                <tr key={site} className={`border-t border-slate-50 ${i%2===0?"bg-white":"bg-slate-50/40"}`}>
+                <tr key={site} className={`border-t border-slate-50 ${needsMap?"bg-red-50":i%2===0?"bg-white":"bg-slate-50/40"}`}>
                   <td className="px-4 py-2.5 font-semibold text-slate-800 whitespace-nowrap">{site}</td>
                   <td className="px-4 py-2.5">
                     <select value={siteMap[site]} onChange={e=>{setSiteMap(m=>({...m,[site]:e.target.value}));setResult(null);}}
-                      className="w-full text-sm rounded border border-slate-200 px-2 py-1 bg-white">
+                      className={`w-full text-sm rounded border px-2 py-1 bg-white ${needsMap?"border-red-400":"border-slate-200"}`}>
                       <option value="">— not mapped —</option>
                       {clubhouseProgs.map(p=>(
                         <option key={p.id} value={p.id}>{p.name} ({p.season} FY {toFY(p.year)})</option>
                       ))}
                     </select>
+                    {needsMap&&<div className="text-xs text-red-600 font-semibold mt-1">⚠ Pick the program record or nothing will be saved for this site</div>}
                   </td>
                   <td className="px-4 py-2.5 text-center">
                     <input type="number" min={0} max={mode==="manual"?100:undefined}
@@ -11282,6 +11315,12 @@ function ClubhouseAllocationTool({db,programs,staffName}){
               Writes the <strong className="text-slate-700">Clubhouse Allocation Fee ({which==="budgeted"?"Budgeted":"Actual"})</strong> field on each mapped program record.
               {SITES.filter(s=>!siteMap[s]).length>0&&` ${SITES.filter(s=>!siteMap[s]).length} unmapped site${SITES.filter(s=>!siteMap[s]).length!==1?"s":""} will be skipped.`}
             </div>
+            {unmappedWithBasis.length>0&&(
+              <div className="rounded border border-red-200 bg-red-50 p-4 text-xs text-red-700">
+                <div className="font-bold mb-1">⚠ Cannot apply yet</div>
+                {unmappedWithBasis.join(", ")} {unmappedWithBasis.length===1?"has":"have"} a number entered but no program record selected in Step 3.  That share (${unmappedWithBasis.reduce((sum,s)=>sum+(result.alloc[s]?.total||0),0).toLocaleString()}) would not be saved anywhere.  Pick the program record, or clear the number, then Calculate again.
+              </div>
+            )}
             {showOverwriteWarning&&(
               <div className="rounded border border-amber-200 bg-amber-50 p-4 space-y-3">
                 <div className="text-sm font-bold text-amber-800">⚠ These sites already have a saved allocation</div>
@@ -11306,7 +11345,7 @@ function ClubhouseAllocationTool({db,programs,staffName}){
               </div>
             )}
             {!showOverwriteWarning&&(
-              <button onClick={()=>applyAll(false)} disabled={applying||mappedCount===0}
+              <button onClick={()=>applyAll(false)} disabled={applying||mappedCount===0||unmappedWithBasis.length>0}
                 className="px-6 py-2.5 text-sm font-bold rounded text-white disabled:opacity-40 transition"
                 style={{background:"#84BD00"}}>
                 {applying?"Applying…":`✓ Apply to ${mappedCount} Site Program${mappedCount!==1?"s":""}`}
