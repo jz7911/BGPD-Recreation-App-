@@ -6812,12 +6812,12 @@ function FeeInline({value,onSave,placeholder="",width=64,money=true,text=false,t
   useEffect(()=>{ if(!focus) setV(value==null?"":String(value)); },[value,focus]);
   const commit=()=>{ setFocus(false); const t=v.trim(); if(text){ if(t!==(value||"")) onSave(t); return; } const n=t===""?null:parseFloat(t); if(t!==""&&isNaN(n)) { setV(value==null?"":String(value)); return; } if(n!==(value==null?null:parseFloat(value))) onSave(n); };
   return (
-    <span style={{display:"inline-flex",alignItems:"center",gap:2}} title={title}>
-      {money&&!text&&<span style={{color:"#A09080",fontSize:"11px"}}>$</span>}
+    <span style={{display:width==="100%"?"flex":"inline-flex",width:width==="100%"?"100%":undefined,alignItems:"center",gap:2}} title={title}>
+      {money&&!text&&<span style={{color:"#A09080",fontSize:"12px"}}>$</span>}
       <input type={text?"text":"number"} min={text?undefined:0} step={text?undefined:"0.01"} value={v} placeholder={placeholder}
         onFocus={()=>setFocus(true)} onChange={e=>setV(e.target.value)} onBlur={commit}
         onKeyDown={e=>{ if(e.key==="Enter") e.target.blur(); if(e.key==="Escape"){ setV(value==null?"":String(value)); e.target.blur(); } }}
-        style={{width,fontSize:"12px",fontFamily:text?"inherit":"monospace",border:"1px solid rgba(92,70,43,0.22)",borderRadius:"3px",padding:"2px 4px",outline:"none",background:"#fff"}}/>
+        style={{width,fontSize:"13px",fontFamily:text?"inherit":"monospace",border:"1px solid rgba(92,70,43,0.28)",borderRadius:"4px",padding:"5px 6px",outline:"none",background:"#fff",boxSizing:"border-box"}}/>
     </span>
   );
 }
@@ -7080,90 +7080,111 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
         <span><span style={{color:"#4A6B00",fontWeight:700}}>●</span> Hold</span>
         <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
         <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
-        <span className="ml-2" style={{color:"#A09080"}}>Fees are per participant.  R = resident, OOD = out of district.  Next FY boxes save as you leave them.</span>
+        <span className="ml-2" style={{color:"#A09080"}}>Fees are per participant.  Boxes save as you leave them.  Click a program name for the math behind its row.</span>
       </div>
 
-      <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflowX:"auto"}}>
-        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px",tableLayout:"fixed",minWidth:"980px"}}>
+      <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflowX:"auto",background:"#fff"}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px",tableLayout:"fixed",minWidth:"1150px"}}>
           <colgroup>
-            <col style={{width:"22%"}}/><col style={{width:"11%"}}/><col style={{width:"7%"}}/><col style={{width:"8%"}}/><col style={{width:"10%"}}/>
-            <col style={{width:"15%"}}/><col style={{width:"5%"}}/><col style={{width:"16%"}}/><col style={{width:"6%"}}/>
+            <col style={{width:"250px"}}/>
+            <col style={{width:"88px"}}/><col style={{width:"88px"}}/><col style={{width:"92px"}}/><col style={{width:"96px"}}/>
+            <col style={{width:"150px"}}/>
+            <col style={{width:"88px"}}/><col style={{width:"88px"}}/><col style={{width:"84px"}}/><col style={{width:"110px"}}/>
           </colgroup>
           <thead>
             <tr>
-              <th style={thSt("name")}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
-              <th style={thSt("currentFee")}onClick={()=>toggleSort("currentFee")}>FY {currentFY} fee R / OOD<Arr col="currentFee"/></th>
-              <th style={thSt("revPerPart")}onClick={()=>toggleSort("revPerPart")}>Rev/part<Arr col="revPerPart"/></th>
-              <th style={thSt("cr")}        onClick={()=>toggleSort("cr")}>CR%{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / prop.</span>}<Arr col="cr"/></th>
-              <th style={thSt("suggested")} onClick={()=>toggleSort("suggested")}>Suggested<Arr col="suggested"/></th>
-              <th style={{...thSt("next"),background:"#EEF5E0"}} onClick={()=>toggleSort("next")}>FY {nxt} fee R / OOD<Arr col="next"/></th>
-              <th style={{...thSt(null),background:"#EEF5E0"}} title="Run by an outside contractor">Contr.</th>
-              <th style={{...thSt(null),background:"#EEF5E0"}}>Comment for the board</th>
-              <th style={{...thSt("impact"),background:"#EEF5E0"}} onClick={()=>toggleSort("impact")} title="This year's revenue scaled by next fee ÷ this year's fee, minus this year's revenue">Impact<Arr col="impact"/></th>
+              <th style={{...thSt(null),borderBottom:"none",paddingBottom:0}}/>
+              <th colSpan={4} style={{...thSt(null),borderBottom:"none",paddingBottom:2,color:"#8A7A6A",textAlign:"center"}}>This year · FY {currentFY}</th>
+              <th style={{...thSt(null),borderBottom:"none",paddingBottom:2,color:"#8A7A6A",textAlign:"center"}}>Recommendation</th>
+              <th colSpan={4} style={{...thSt(null),borderBottom:"none",paddingBottom:2,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Your decision · FY {nxt}</th>
+            </tr>
+            <tr>
+              <th style={{...thSt("name"),whiteSpace:"normal"}}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
+              <th style={{...thSt("currentFee"),whiteSpace:"normal"}}onClick={()=>toggleSort("currentFee")}>Resident fee<Arr col="currentFee"/></th>
+              <th style={{...thSt(null),whiteSpace:"normal"}}>Out of district</th>
+              <th style={{...thSt("revPerPart"),whiteSpace:"normal"}}onClick={()=>toggleSort("revPerPart")} title="Actual revenue divided by actual enrollment">Rev per person<Arr col="revPerPart"/></th>
+              <th style={{...thSt("cr"),whiteSpace:"normal"}}        onClick={()=>toggleSort("cr")}>Cost recovery{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / prop.</span>}<Arr col="cr"/></th>
+              <th style={{...thSt("suggested"),whiteSpace:"normal"}} onClick={()=>toggleSort("suggested")}>Suggested fee<Arr col="suggested"/></th>
+              <th style={{...thSt("next"),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("next")}>Resident fee<Arr col="next"/></th>
+              <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal"}}>Out of district</th>
+              <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal"}} title="Run by an outside contractor">Contractual</th>
+              <th style={{...thSt("impact"),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("impact")} title="This year's revenue scaled by next fee ÷ this year's fee, minus this year's revenue">Revenue impact<Arr col="impact"/></th>
             </tr>
           </thead>
           <tbody>
-            {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
+            {rows.length===0&&<tr><td colSpan={10} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
             {rows.map((row,i)=>{
               const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
               const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"?"#E35205":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
-              const noDataCell = <span style={{color:"#C8B8A8",fontStyle:"italic",fontSize:"11px"}}>No data</span>;
+              const sugWord = sugReason==="below-floor"?"Raise to floor":sugReason==="in-range"?"3% increase":sugReason==="above-ceiling"?"already above the target band":sugReason==="subsidy"?"no increase by policy":"";
+              const noDataCell = <span style={{color:"#C8B8A8",fontStyle:"italic",fontSize:"12px"}}>No data</span>;
               const isOpen = expanded===p.id;
               const gk=groupKey(row); const showGroup=groupBy!=="none"&&(i===0||groupKey(rows[i-1])!==gk);
-              const nextTd={padding:"4px 6px",background:isOpen?"#F2F9FB":"#FBFDF6"};
+              const rowBg=isOpen?"#F2F9FB":i%2===0?"#ffffff":"#FBFAF7";
+              const nextBg=isOpen?"#EAF4F7":decided?"#F1F7E4":"#F7FAEF";
+              const cell={padding:"10px 8px",verticalAlign:"middle",borderBottom:"none"};
+              const nextTd={...cell,background:nextBg};
+              const crColor=!hasActuals?"#C8B8A8":(target?(crPct>=target.lo?"#4A6B00":"#E35205"):(crPct>=1?"#4A6B00":"#E35205"));
               return (
                 <React.Fragment key={p.id}>
                 {showGroup&&(
-                  <tr><td colSpan={9} style={{padding:"6px 8px",fontSize:"11px",fontWeight:800,letterSpacing:"0.08em",textTransform:"uppercase",color:"#5C462B",background:"#F3EFE8",borderTop:"1px solid rgba(92,70,43,0.15)"}}>
+                  <tr><td colSpan={10} style={{padding:"8px 10px",fontSize:"12px",fontWeight:800,letterSpacing:"0.08em",textTransform:"uppercase",color:"#5C462B",background:"#F3EFE8",borderTop:"1px solid rgba(92,70,43,0.15)"}}>
                     {gk} <span style={{fontWeight:400,color:"#A09080",textTransform:"none",letterSpacing:0}}>· {(n=>`${n} program${n===1?"":"s"}`)(rows.filter(r=>groupKey(r)===gk).length)} · {rows.filter(r=>groupKey(r)===gk&&r.decided).length} decided</span>
                   </td></tr>
                 )}
-                <tr style={{background:isOpen?"#F2F9FB":i%2===0?"#ffffff":"#fafaf8",borderBottom:isOpen?"none":"1px solid rgba(92,70,43,0.06)"}}>
-                  <td style={{padding:"7px 8px",fontWeight:600,color:"#3d2b1a",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",borderLeft:`3px solid ${accentColor}`,cursor:"pointer"}}
+                <tr style={{background:rowBg}}>
+                  <td rowSpan={2} style={{...cell,fontWeight:600,color:"#3d2b1a",borderLeft:`4px solid ${accentColor}`,cursor:"pointer",verticalAlign:"top",borderBottom:"1px solid rgba(92,70,43,0.10)"}}
                       title={isOpen?"Hide the math":"Show the math behind this row"} onClick={()=>setExpanded(isOpen?null:p.id)}>
-                    <span style={{color:"#00A9CE",fontSize:"10px",marginRight:4}}>{isOpen?"▼":"▶"}</span>{p.name}
-                    {warnCount>0&&<span title={`${warnCount} data issue${warnCount>1?"s":""} — open the row`} style={{marginLeft:6,fontSize:"10px",fontWeight:700,color:"#8A5E00"}}>⚠{warnCount}</span>}
-                    <div style={{fontSize:"10px",fontWeight:400,color:"#A09080",paddingLeft:14}}>{[p.season,target?target.label:null,groupBy!=="area"?p.area:null].filter(Boolean).join(" · ")}</div>
-                  </td>
-                  <td style={{padding:"4px 6px",fontFamily:"monospace",color:"#3d2b1a",whiteSpace:"nowrap"}}>
-                    <FeeInline value={currentFee>0?currentFee:null} placeholder="R" width={54} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/>
-                    <span style={{color:"#A09080"}}> / </span>
-                    <FeeInline value={currentOOD>0?currentOOD:null} placeholder="OOD" width={54} money={false} onSave={v=>savePatch(p.id,{fee_ood:v})} title="This year's out of district fee"/>
-                  </td>
-                  <td style={{padding:"7px 8px",fontFamily:"monospace",color:"#00A9CE",fontWeight:600}}>{revPerPart!=null?fmt$(revPerPart):noDataCell}</td>
-                  <td style={{padding:"7px 8px",fontFamily:"monospace",fontWeight:700,color:!hasActuals?"#C8B8A8":(target?(crPct>=target.lo?"#4A6B00":"#E35205"):(crPct>=1?"#4A6B00":"#E35205"))}}>
-                    {hasActuals?fmtPct(crPct):noDataCell}
-                    {row.propCR!=null&&<div style={{fontSize:"10px",fontWeight:600,color:"#8A5E00"}} title="Proposed method">{fmtPct(row.propCR)}</div>}
-                  </td>
-                  <td style={{padding:"7px 8px",fontFamily:"monospace",fontWeight:700,color:accentColor,whiteSpace:"nowrap"}}>
-                    {!hasActuals?noDataCell:suggestedFee!=null?fmt$(suggestedFee):<span style={{color:"#A09080",fontWeight:400}}>{sugReason==="subsidy"?"Subsidized":"Hold"}</span>}
-                    {warnCount>0&&suggestedFee!=null&&<span style={{fontSize:"9px",color:"#8A5E00",marginLeft:4,fontWeight:400}}>verify</span>}
-                    {dollarChange!=null&&<div style={{fontSize:"10px",fontWeight:400,color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev/part":""}</div>}
-                  </td>
-                  <td style={{...nextTd,fontFamily:"monospace",whiteSpace:"nowrap"}}>
-                    <FeeInline value={feeNext} placeholder="R" width={54} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/>
-                    <span style={{color:"#A09080"}}> / </span>
-                    <FeeInline value={feeNextOOD} placeholder="OOD" width={54} money={false} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/>
-                    <div style={{display:"flex",gap:6,marginTop:2}}>
-                      {suggestedFee!=null&&!decided&&<button onClick={()=>useSuggested(row)} style={{fontSize:"10px",fontWeight:700,color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}}>use suggested</button>}
-                      {!decided&&(currentFee>0||revPerPart!=null)&&<button onClick={()=>holdCurrent(row)} style={{fontSize:"10px",fontWeight:700,color:"#4A6B00",background:"none",border:"none",padding:0,cursor:"pointer"}}>hold</button>}
-                      {decided&&nextCR!=null&&<span style={{fontSize:"10px",color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">→ CR {fmtPct(nextCR)}</span>}
-                      {saving===p.id&&<span style={{fontSize:"10px",color:"#A09080"}}>saving…</span>}
+                    <div style={{display:"flex",alignItems:"flex-start",gap:6}}>
+                      <span style={{color:"#00A9CE",fontSize:"10px",marginTop:4}}>{isOpen?"▼":"▶"}</span>
+                      <div style={{minWidth:0}}>
+                        <div style={{fontSize:"14px",lineHeight:1.25}}>{p.name}{warnCount>0&&<span title={`${warnCount} data issue${warnCount>1?"s":""} — open the row`} style={{marginLeft:6,fontSize:"11px",fontWeight:700,color:"#8A5E00"}}>⚠{warnCount}</span>}</div>
+                        <div style={{fontSize:"11px",fontWeight:400,color:"#A09080",marginTop:2}}>{[p.season,groupBy!=="area"?p.area:null].filter(Boolean).join(" · ")}</div>
+                        {target&&<div style={{fontSize:"11px",fontWeight:600,color:"#8A7A6A",marginTop:2}}>Target {target.label}</div>}
+                      </div>
                     </div>
                   </td>
+                  <td style={cell}><FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/></td>
+                  <td style={cell}><FeeInline value={currentOOD>0?currentOOD:null} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee_ood:v})} title="This year's out of district fee"/></td>
+                  <td style={{...cell,fontFamily:"monospace",fontSize:"13px",color:"#00A9CE",fontWeight:600}}>{revPerPart!=null?fmt$(revPerPart):noDataCell}</td>
+                  <td style={{...cell,fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:crColor}}>
+                    {hasActuals?fmtPct(crPct):noDataCell}
+                    {row.propCR!=null&&<div style={{fontSize:"11px",fontWeight:600,color:"#8A5E00"}} title="Proposed method">{fmtPct(row.propCR)}</div>}
+                  </td>
+                  <td style={{...cell,whiteSpace:"nowrap"}}>
+                    <div style={{fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:accentColor}}>
+                      {!hasActuals?noDataCell:suggestedFee!=null?fmt$(suggestedFee):<span style={{color:"#A09080",fontWeight:400,fontFamily:"inherit",fontSize:"13px"}}>{sugReason==="subsidy"?"Subsidized":"Hold"}</span>}
+                      {warnCount>0&&suggestedFee!=null&&<span style={{fontSize:"10px",color:"#8A5E00",marginLeft:4,fontWeight:400,fontFamily:"inherit"}}>verify</span>}
+                    </div>
+                    {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600}}>{sugWord}</div>}
+                    {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
+                  </td>
+                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/></td>
+                  <td style={nextTd}><FeeInline value={feeNextOOD} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/></td>
                   <td style={{...nextTd,textAlign:"center"}}>
-                    <input type="checkbox" checked={contractual} onChange={e=>savePatch(p.id,{fee_contractual:e.target.checked})} title="Contractual program"/>
+                    <input type="checkbox" checked={contractual} onChange={e=>savePatch(p.id,{fee_contractual:e.target.checked})} title="Contractual program" style={{width:16,height:16,cursor:"pointer"}}/>
                   </td>
-                  <td style={nextTd}>
-                    <FeeInline value={note} text placeholder="Why the change (goes on the board report)" width="100%" onSave={v=>savePatch(p.id,{fee_note:v})}/>
-                  </td>
-                  <td style={{...nextTd,fontFamily:"monospace",fontWeight:700,textAlign:"right",color:impact==null?"#C8B8A8":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>
+                  <td style={{...nextTd,fontFamily:"monospace",fontSize:"13px",fontWeight:700,textAlign:"right",color:impact==null?"#C8B8A8":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>
                     {impact!=null?(impact>=0?"+":"")+fmt$0(impact):"—"}
+                    {decided&&nextCR!=null&&<div style={{fontSize:"11px",fontWeight:400,color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">CR {fmtPct(nextCR)}</div>}
+                  </td>
+                </tr>
+                <tr style={{background:rowBg,borderBottom:isOpen?"none":"1px solid rgba(92,70,43,0.10)"}}>
+                  <td colSpan={5} style={{padding:"0 8px 10px 8px",verticalAlign:"middle"}}>
+                    <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                      {suggestedFee!=null&&!decided&&<button onClick={()=>useSuggested(row)} style={{fontSize:"12px",fontWeight:700,color:"#fff",background:"#00A9CE",border:"none",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Use suggested {fmt$(suggestedFee)}</button>}
+                      {!decided&&(currentFee>0||revPerPart!=null)&&<button onClick={()=>holdCurrent(row)} style={{fontSize:"12px",fontWeight:700,color:"#4A6B00",background:"#fff",border:"1px solid rgba(74,107,0,0.4)",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Hold at this year's fee</button>}
+                      {decided&&<span style={{fontSize:"12px",fontWeight:700,color:"#4A6B00"}}>✓ Decided</span>}
+                      {saving===p.id&&<span style={{fontSize:"11px",color:"#A09080"}}>saving…</span>}
+                    </div>
+                  </td>
+                  <td colSpan={4} style={{padding:"0 8px 10px 8px",background:nextBg,verticalAlign:"middle"}}>
+                    <FeeInline value={note} text placeholder="Board comment: one line on why the fee changes or holds" width="100%" onSave={v=>savePatch(p.id,{fee_note:v})}/>
                   </td>
                 </tr>
                 {isOpen&&(
                   <tr style={{borderBottom:"1px solid rgba(92,70,43,0.12)"}}>
-                    <td colSpan={9} style={{padding:0}}>
+                    <td colSpan={10} style={{padding:0}}>
                       <FeeMathPanel p={{...p}} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags}/>
                       {onOpenProgram&&(
                         <div className="px-4 pb-3" style={{background:"#FBFAF7"}}>
