@@ -7084,19 +7084,19 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
       </div>
 
       <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflowX:"auto",background:"#fff"}}>
-        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px",tableLayout:"fixed",minWidth:"1150px"}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px",tableLayout:"fixed",minWidth:"860px"}}>
           <colgroup>
-            <col style={{width:"250px"}}/>
-            <col style={{width:"88px"}}/><col style={{width:"88px"}}/><col style={{width:"92px"}}/><col style={{width:"96px"}}/>
-            <col style={{width:"150px"}}/>
-            <col style={{width:"88px"}}/><col style={{width:"88px"}}/><col style={{width:"84px"}}/><col style={{width:"110px"}}/>
+            <col style={{width:"22%"}}/>
+            <col style={{width:"9%"}}/><col style={{width:"9%"}}/><col style={{width:"10%"}}/><col style={{width:"10%"}}/>
+            <col style={{width:"15%"}}/>
+            <col style={{width:"9%"}}/><col style={{width:"9%"}}/><col style={{width:"7%"}}/>
           </colgroup>
           <thead>
             <tr>
               <th style={{...thSt(null),borderBottom:"none",paddingBottom:0}}/>
               <th colSpan={4} style={{...thSt(null),borderBottom:"none",paddingBottom:2,color:"#8A7A6A",textAlign:"center"}}>This year · FY {currentFY}</th>
               <th style={{...thSt(null),borderBottom:"none",paddingBottom:2,color:"#8A7A6A",textAlign:"center"}}>Recommendation</th>
-              <th colSpan={4} style={{...thSt(null),borderBottom:"none",paddingBottom:2,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Your decision · FY {nxt}</th>
+              <th colSpan={3} style={{...thSt(null),borderBottom:"none",paddingBottom:2,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Your decision · FY {nxt}</th>
             </tr>
             <tr>
               <th style={{...thSt("name"),whiteSpace:"normal"}}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
@@ -7107,12 +7107,11 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
               <th style={{...thSt("suggested"),whiteSpace:"normal"}} onClick={()=>toggleSort("suggested")}>Suggested fee<Arr col="suggested"/></th>
               <th style={{...thSt("next"),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("next")}>Resident fee<Arr col="next"/></th>
               <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal"}}>Out of district</th>
-              <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal"}} title="Run by an outside contractor">Contractual</th>
-              <th style={{...thSt("impact"),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("impact")} title="This year's revenue scaled by next fee ÷ this year's fee, minus this year's revenue">Revenue impact<Arr col="impact"/></th>
+              <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal",textAlign:"center"}} title="Run by an outside contractor">Contr.</th>
             </tr>
           </thead>
           <tbody>
-            {rows.length===0&&<tr><td colSpan={10} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
+            {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
             {rows.map((row,i)=>{
               const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
               const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"?"#E35205":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
@@ -7122,13 +7121,13 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
               const gk=groupKey(row); const showGroup=groupBy!=="none"&&(i===0||groupKey(rows[i-1])!==gk);
               const rowBg=isOpen?"#F2F9FB":i%2===0?"#ffffff":"#FBFAF7";
               const nextBg=isOpen?"#EAF4F7":decided?"#F1F7E4":"#F7FAEF";
-              const cell={padding:"10px 8px",verticalAlign:"middle",borderBottom:"none"};
+              const cell={padding:"10px 6px",verticalAlign:"middle",borderBottom:"none"};
               const nextTd={...cell,background:nextBg};
               const crColor=!hasActuals?"#C8B8A8":(target?(crPct>=target.lo?"#4A6B00":"#E35205"):(crPct>=1?"#4A6B00":"#E35205"));
               return (
                 <React.Fragment key={p.id}>
                 {showGroup&&(
-                  <tr><td colSpan={10} style={{padding:"8px 10px",fontSize:"12px",fontWeight:800,letterSpacing:"0.08em",textTransform:"uppercase",color:"#5C462B",background:"#F3EFE8",borderTop:"1px solid rgba(92,70,43,0.15)"}}>
+                  <tr><td colSpan={9} style={{padding:"8px 10px",fontSize:"12px",fontWeight:800,letterSpacing:"0.08em",textTransform:"uppercase",color:"#5C462B",background:"#F3EFE8",borderTop:"1px solid rgba(92,70,43,0.15)"}}>
                     {gk} <span style={{fontWeight:400,color:"#A09080",textTransform:"none",letterSpacing:0}}>· {(n=>`${n} program${n===1?"":"s"}`)(rows.filter(r=>groupKey(r)===gk).length)} · {rows.filter(r=>groupKey(r)===gk&&r.decided).length} decided</span>
                   </td></tr>
                 )}
@@ -7144,8 +7143,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                       </div>
                     </div>
                   </td>
-                  <td style={cell}><FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/></td>
-                  <td style={cell}><FeeInline value={currentOOD>0?currentOOD:null} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee_ood:v})} title="This year's out of district fee"/></td>
+                  <td style={cell}><FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/></td>
+                  <td style={cell}><FeeInline value={currentOOD>0?currentOOD:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_ood:v})} title="This year's out of district fee"/></td>
                   <td style={{...cell,fontFamily:"monospace",fontSize:"13px",color:"#00A9CE",fontWeight:600}}>{revPerPart!=null?fmt$(revPerPart):noDataCell}</td>
                   <td style={{...cell,fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:crColor}}>
                     {hasActuals?fmtPct(crPct):noDataCell}
@@ -7159,14 +7158,10 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                     {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600}}>{sugWord}</div>}
                     {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
                   </td>
-                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/></td>
-                  <td style={nextTd}><FeeInline value={feeNextOOD} placeholder="—" width={64} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/></td>
+                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/></td>
+                  <td style={nextTd}><FeeInline value={feeNextOOD} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/></td>
                   <td style={{...nextTd,textAlign:"center"}}>
                     <input type="checkbox" checked={contractual} onChange={e=>savePatch(p.id,{fee_contractual:e.target.checked})} title="Contractual program" style={{width:16,height:16,cursor:"pointer"}}/>
-                  </td>
-                  <td style={{...nextTd,fontFamily:"monospace",fontSize:"13px",fontWeight:700,textAlign:"right",color:impact==null?"#C8B8A8":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>
-                    {impact!=null?(impact>=0?"+":"")+fmt$0(impact):"—"}
-                    {decided&&nextCR!=null&&<div style={{fontSize:"11px",fontWeight:400,color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">CR {fmtPct(nextCR)}</div>}
                   </td>
                 </tr>
                 <tr style={{background:rowBg,borderBottom:isOpen?"none":"1px solid rgba(92,70,43,0.10)"}}>
@@ -7178,13 +7173,19 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                       {saving===p.id&&<span style={{fontSize:"11px",color:"#A09080"}}>saving…</span>}
                     </div>
                   </td>
-                  <td colSpan={4} style={{padding:"0 8px 10px 8px",background:nextBg,verticalAlign:"middle"}}>
-                    <FeeInline value={note} text placeholder="Board comment: one line on why the fee changes or holds" width="100%" onSave={v=>savePatch(p.id,{fee_note:v})}/>
+                  <td colSpan={3} style={{padding:"0 8px 10px 8px",background:nextBg,verticalAlign:"middle"}}>
+                    <FeeInline value={note} text placeholder="Board comment: why the fee changes or holds" width="100%" onSave={v=>savePatch(p.id,{fee_note:v})}/>
+                    {decided&&(
+                      <div style={{fontSize:"11px",marginTop:4,display:"flex",gap:10,flexWrap:"wrap"}}>
+                        <span style={{color:"#8A7A6A"}}>Revenue impact <b style={{fontFamily:"monospace",color:impact==null?"#A09080":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>{impact!=null?(impact>=0?"+":"")+fmt$0(impact):"—"}</b></span>
+                        {nextCR!=null&&<span style={{color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">Next year CR <b style={{fontFamily:"monospace"}}>{fmtPct(nextCR)}</b></span>}
+                      </div>
+                    )}
                   </td>
                 </tr>
                 {isOpen&&(
                   <tr style={{borderBottom:"1px solid rgba(92,70,43,0.12)"}}>
-                    <td colSpan={10} style={{padding:0}}>
+                    <td colSpan={9} style={{padding:0}}>
                       <FeeMathPanel p={{...p}} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags}/>
                       {onOpenProgram&&(
                         <div className="px-4 pb-3" style={{background:"#FBFAF7"}}>
