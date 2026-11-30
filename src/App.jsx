@@ -4496,7 +4496,8 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
   const [crManual,setCrManual]=useState(false); // true when user has typed CR% directly
   const [activeStep,setActiveStep]=useState(0);
   // Cost breakdown calculator for progress check-ins
-  const [costCalc,setCostCalc]=useState({personnel:"",commodities:"",contractuals:"",other1:"",other2:"",facility_hours:""});
+  const BLANK_CALC={personnel:"",commodities:"",contractuals:"",other1:"",other2:"",facility_hours:"",ft_staff:""};
+  const [costCalc,setCostCalc]=useState(BLANK_CALC);
   // Overhead % and facility rate come from the FY config table (same as calcCR).
   // Review FY is "2026-2027"; config is keyed "26-27".
   const reviewFyKey=(fy)=>{const f=String(fy||ADMIN_CUR);return f.length>=9?`${f.slice(2,4)}-${f.slice(-2)}`:f;};
@@ -4505,11 +4506,39 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
     const direct=(parseFloat(cc.personnel)||0)+(parseFloat(cc.commodities)||0)+(parseFloat(cc.contractuals)||0)+(parseFloat(cc.other1)||0)+(parseFloat(cc.other2)||0);
     const overhead=direct*cfg.adminOverhead;
     const facility=(parseFloat(cc.facility_hours)||0)*cfg.facilityRate;
-    return {direct,overhead,facility,total:direct+overhead+facility,cfg};
+    const staff=parseFloat(cc.ft_staff)||0;
+    return {direct,overhead,facility,staff,total:direct+overhead+facility+staff,cfg};
   };
+  // The program record's actual cost lines, in calculator form.  The FT staff line is the
+  // workload share calcCR charges the program, so Direct + Overhead + Facility + Staff = Total.
+  const programLines=(match)=>{
+    const src=withUmbrellaActuals(match); const cr=calcCR(match,"act_");
+    const n=v=>{const x=Math.round(parseFloat(v)||0);return x>0?String(x):"";};
+    const staff=Math.round((cr.ftStaff||0)+(cr.capitalInTotal?(cr.capital||0):0));
+    return {personnel:n(src.act_personnel),commodities:n(src.act_commodities),contractuals:n(src.act_contractuals),other1:n(src.act_other1),other2:n(src.act_other2),facility_hours:n(src.act_facility_hours),ft_staff:staff>0?String(staff):""};
+  };
+  // The program record's headline figures, for the comparison panel on the Financial step
+  const programFigures=(match)=>{
+    const src=withUmbrellaActuals(match); const cr=calcCR(match,"act_"); const kpis=calcKPIs(match);
+    return {revenue:Math.round(cr.revenue)||0,total:Math.round(cr.total)||0,crPct:kpis.costRecovery?Math.round(kpis.costRecovery*100):0,
+      fillRate:kpis.fillRate?Math.round(kpis.fillRate*100):0,enrollment:parseInt(src.act_enrollment)||0,capacity:parseInt(src.act_capacity)||0,
+      waitlist:src.waitlist!=null?src.waitlist:"",hasData:(cr.revenue>0||cr.total>0||(src.act_enrollment||0)>0)};
+  };
+  // Replace every figure on this review with the program record's current actuals
+  function applyProgramFigures(){
+    if(!matchedProgram) return;
+    const pf=programFigures(matchedProgram);
+    setCrManual(false);
+    setCostCalc(programLines(matchedProgram));
+    setForm(prev=>({...prev,revenue:pf.revenue||"",direct_costs:pf.total||"",cost_recovery:pf.crPct||"",
+      fill_rate:pf.fillRate||"",enrollment:pf.enrollment||"",capacity:pf.capacity||"",waitlist:pf.waitlist}));
+  }
   const updateCostCalc=(k,v)=>{
     const next={...costCalc,[k]:v};
     setCostCalc(next);
+    pushCalcTotal(next);
+  };
+  const pushCalcTotal=(next)=>{
     const {total}=costCalcTotals(next,form.fy);
     if(total>0){
       setCrManual(false);
@@ -4653,6 +4682,8 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
           return weakSeasons>3?"3+":String(weakSeasons);
         })(),
       });});
+      // Load the cost lines into the calculator unless the reviewer already typed some
+      setCostCalc(cc=>Object.values(cc).some(v=>v!==""&&v!=null)?cc:programLines(match));
     } else {
       setMatchedProgram(null);
     }
@@ -4860,14 +4891,14 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
   function startNew(mode="full",preset=null){
     setEditRow(null);
     setCrManual(false);
-    setCostCalc({personnel:"",commodities:"",contractuals:"",other1:"",other2:"",facility_hours:""});
+    setCostCalc(BLANK_CALC);
     setForm({...emptyForm, supervisor: isManager ? "" : staffName, ...(preset||{})});
     setActiveStep(0);setMatchedProgram(null);setReviewMode(mode);setView("form");
   }
   function startEdit(r){
     setEditRow(r);
     setCrManual(false);
-    setCostCalc({personnel:"",commodities:"",contractuals:"",other1:"",other2:"",facility_hours:""});
+    setCostCalc(BLANK_CALC);
     // Progress check-ins hold period figures staff typed by hand — never overwrite those.
     // Annual reviews refresh from the matching program record (same FY and season).
     const prog=r.is_quarterly?null:findProgramFor(r.program_name,r.fy,r.season);
@@ -5699,13 +5730,50 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
         {activeStep===1&&(
           <>
             <div className="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">💰 Financial Stewardship <span className="text-xs font-normal text-red-500 ml-2">Required Pillar</span></div>
+            {/* Program record check: what the program record says right now vs what this review holds */}
+            {matchedProgram&&(()=>{
+              const pf=programFigures(matchedProgram);
+              const f={revenue:Math.round(parseFloat(form.revenue)||0),total:Math.round(parseFloat(form.direct_costs)||0),crPct:Math.round(parseFloat(form.cost_recovery)||0),enrollment:parseInt(form.enrollment)||0,capacity:parseInt(form.capacity)||0};
+              const cells=[["Revenue","revenue",v=>"$"+v.toLocaleString()],["Total program cost","total",v=>"$"+v.toLocaleString()],["Cost recovery","crPct",v=>v+"%"],["Enrollment","enrollment",v=>String(v)],["Capacity","capacity",v=>String(v)]];
+              const diffs=cells.filter(([,k])=>pf[k]!==f[k]);
+              const tone=!pf.hasData?{bg:"#F8FAFC",bd:"#E2E8F0",fg:"#475569"}:diffs.length?{bg:"#FFF8E6",bd:"#F6D58A",fg:"#8A5E00"}:{bg:"#EEF5E0",bd:"#C7DE9B",fg:"#4A6B00"};
+              return (
+                <div className="rounded-lg p-3 space-y-2" style={{background:tone.bg,border:"1px solid "+tone.bd}}>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="text-xs font-bold uppercase tracking-widest" style={{color:tone.fg}}>Program record · {matchedProgram.name} · {matchedProgram.season} FY {toFY(matchedProgram.year)}</div>
+                    <div className="text-xs ml-auto font-semibold" style={{color:tone.fg}}>
+                      {!pf.hasData?"No actuals on the program record yet.  Enter this period's figures by hand.":
+                       diffs.length?"This review's figures differ from the program record":"✓ This review matches the program record"}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    {cells.map(([label,k,fmt])=>{
+                      const differs=pf.hasData&&pf[k]!==f[k];
+                      return (
+                        <div key={k} className="rounded bg-white px-3 py-2" style={{border:"1px solid "+(differs?tone.bd:"#E2E8F0")}}>
+                          <div className="text-xs text-slate-500">{label}</div>
+                          <div className="text-sm font-bold text-slate-800">{fmt(pf[k])}</div>
+                          {differs&&<div className="text-xs" style={{color:tone.fg}}>this review: {fmt(f[k])}</div>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {pf.hasData&&diffs.length>0&&(
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <button type="button" onClick={applyProgramFigures} className="text-xs font-bold px-3 py-1.5 rounded text-white" style={{background:"#00A9CE",border:"none",cursor:"pointer"}}>Use program figures</button>
+                      <span className="text-xs" style={{color:tone.fg}}>{form.is_quarterly?"The program record holds this year's actuals to date.  Keep your own figures only if this quarter's numbers are different on purpose.":"Full reviews should use the program record's figures."}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               {inp("Revenue ($)","revenue","number")}
               {/* Cost breakdown calculator — shown for progress check-ins */}
               {form.is_quarterly&&(
                 <div className="col-span-2 sm:col-span-4 rounded-lg border border-blue-200 p-4 space-y-3" style={{background:"#F0F7FF"}}>
                   <div className="text-xs font-bold text-blue-800 uppercase tracking-widest mb-1">Cost Breakdown Calculator</div>
-                  <div className="text-xs text-blue-700 mb-2">Enter costs for this period only.  Overhead (10%) and facility charges ($3/hr) are added automatically.</div>
+                  <div className="text-xs text-blue-700 mb-2">{matchedProgram?"Loaded from the program record's actuals to date.  Change a line only if this period's figures differ.  ":"Enter costs for this period.  "}Overhead ({Math.round(getFyConfig(reviewFyKey(form.fy)).adminOverhead*100)}%) and facility charges (${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr) are added automatically.</div>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     {[["Personnel ($)","personnel"],["Commodities ($)","commodities"],["Contractuals ($)","contractuals"],["Other Cost 1 ($)","other1"],["Other Cost 2 ($)","other2"]].map(([label,key])=>(
                       <div key={key} className="flex flex-col gap-1">
@@ -5720,20 +5788,32 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
                         className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" placeholder="0"/>
                       <span className="text-xs text-slate-500">${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr allocated</span>
                     </div>
+                    {costCalc.ft_staff&&(
+                      <div className="flex flex-col gap-1">
+                        <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">FT Staff Share ($)</label>
+                        <input type="number" value={costCalc.ft_staff} readOnly
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600"/>
+                        <span className="text-xs text-slate-500">workload % from the program record</span>
+                      </div>
+                    )}
                   </div>
                   {/* Breakdown summary */}
                   {(()=>{
                     const t=costCalcTotals(costCalc,form.fy);
-                    const direct=t.direct, overhead=Math.round(t.overhead), facility=t.facility, total=Math.round(t.total);
+                    const direct=t.direct, overhead=Math.round(t.overhead), facility=t.facility, staff=Math.round(t.staff), total=Math.round(t.total);
                     const ovPct=Math.round(t.cfg.adminOverhead*100);
                     if(!total) return null;
+                    const inSync=Math.round(parseFloat(form.direct_costs)||0)===total;
                     return (
                       <div className="rounded bg-white border border-blue-100 px-3 py-2 text-xs text-slate-700 flex flex-wrap gap-4 items-center mt-1">
                         <span>Direct: <b>${direct.toLocaleString()}</b></span>
                         <span>+ Overhead ({ovPct}%): <b>${overhead.toLocaleString()}</b></span>
                         {facility>0&&<span>+ Facility: <b>${facility.toLocaleString()}</b></span>}
+                        {staff>0&&<span>+ FT staff: <b>${staff.toLocaleString()}</b></span>}
                         <span className="font-bold text-blue-800">= Total: ${total.toLocaleString()}</span>
-                        <span className="text-blue-600 text-xs ml-auto">↑ auto-filled into Total Program Cost</span>
+                        {inSync
+                          ?<span className="text-blue-600 text-xs ml-auto">↑ this is the Total Program Cost below</span>
+                          :<button type="button" onClick={()=>pushCalcTotal(costCalc)} className="ml-auto text-xs font-bold px-2.5 py-1 rounded text-white" style={{background:"#00A9CE",border:"none",cursor:"pointer"}}>Use ${total.toLocaleString()} as Total Program Cost</button>}
                       </div>
                     );
                   })()}
