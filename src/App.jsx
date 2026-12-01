@@ -154,6 +154,7 @@ const DB_FIELDS = [
   "is_umbrella","budget_mode","sub_programs","clubhouse_alloc","clubhouse_alloc_act",
   "ant_clubhouse_fee","act_clubhouse_fee",
   "peer_visible",
+  "goal_type","goal_baseline","goal_note",
   "is_deleted","deleted_by","deleted_at",
 ];
 
@@ -185,6 +186,16 @@ function getFyConfig(fy, mode="current") {
     // Loaded cost per staff member replaces the default salary only when adopted
     useStaffCosts: !!cfg.use_staff_costs,
     compareEnabled:!!cfg.compare_enabled,
+    // Fee increase policy: a fee never rises more than feeStepCap in one year, and a
+    // program that cannot reach its target floor within feePhaseYears at that pace is
+    // flagged for sunset review instead of being priced up.
+    feePhaseYears: parseInt(cfg.fee_phase_years)>0 ? parseInt(cfg.fee_phase_years) : 5,
+    feeStepCap:    (cfg.fee_step_cap!==null&&cfg.fee_step_cap!==undefined&&cfg.fee_step_cap!=="") ? parseFloat(cfg.fee_step_cap) : 0.15,
+    // Staff growth requirement: each year a staff member earns growthGoalPoints by launching
+    // new programs (1 point each once it has run) or growing an earmarked program by
+    // growthGoalPct or more over its baseline (1 point each).
+    growthGoalPct:    (cfg.growth_goal_pct!==null&&cfg.growth_goal_pct!==undefined&&cfg.growth_goal_pct!=="") ? parseFloat(cfg.growth_goal_pct) : 0.20,
+    growthGoalPoints: parseInt(cfg.growth_goal_points)>0 ? parseInt(cfg.growth_goal_points) : 2,
   };
   if (mode!=="proposed") return cur;
   const num = v => (v===null||v===undefined||v==="") ? null : parseFloat(v);
@@ -3649,6 +3660,64 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                   placeholder="Strategy notes, drivers, multi-year context..."
                   value={p.notes||""} onChange={e=>{setP(prev=>({...prev,notes:e.target.value}));setDirty(true);}}/>
               </div>
+              {/* Growth goal earmark: new program this year, or a program the staff member is growing */}
+              <div className="sm:col-span-2">
+                {(()=>{
+                  const gcfg=getFyConfig(p.year);
+                  const prior=priorFY(p.year);
+                  const priorRec=programs.find(x=>!x.is_archived&&!x.is_deleted&&x.year===prior&&(x.name||"").trim().toLowerCase()===(p.name||"").trim().toLowerCase()&&x.season===p.season)
+                    ||programs.find(x=>!x.is_archived&&!x.is_deleted&&x.year===prior&&(x.name||"").trim().toLowerCase()===(p.name||"").trim().toLowerCase());
+                  const priorEnr=priorRec?(withUmbrellaActuals(priorRec).act_enrollment||0):0;
+                  const baseline=parseInt(p.goal_baseline)||0;
+                  const curEnr=withUmbrellaActuals(p).act_enrollment||0;
+                  const targetEnr=baseline>0?Math.ceil(baseline*(1+gcfg.growthGoalPct)):0;
+                  const growthPct=baseline>0&&curEnr>0?(curEnr/baseline-1):null;
+                  return (
+                    <div className="rounded border p-3" style={{borderColor:p.goal_type?"rgba(132,189,0,0.5)":"#E2E8F0",background:p.goal_type?"#F7FBEE":"#fff"}}>
+                      <label className="flex items-start gap-3 cursor-pointer">
+                        <input type="checkbox" checked={!!p.goal_type} onChange={e=>{ if(e.target.checked){ setField("goal_type")(priorRec?"growth":"new"); if(priorRec&&!(parseInt(p.goal_baseline)>0)) setField("goal_baseline")(priorEnr||""); } else { setField("goal_type")(null); } }} className="mt-0.5 shrink-0"/>
+                        <div>
+                          <div className="text-sm font-semibold text-slate-800">Counts toward my growth goal for FY {p.year}</div>
+                          <div className="text-xs text-slate-600 mt-0.5">Each year you need {gcfg.growthGoalPoints} points: a new program that runs is 1 point, and a program you grow by {Math.round(gcfg.growthGoalPct*100)}% or more over last year is 1 point.  Tick this on the programs you are counting.</div>
+                        </div>
+                      </label>
+                      {p.goal_type&&(
+                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div>
+                            <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">This program is</label>
+                            <select value={p.goal_type} onChange={e=>setField("goal_type")(e.target.value)} className="mt-1 w-full rounded border border-slate-200 px-3 py-2 text-sm bg-white">
+                              <option value="new">New this year</option>
+                              <option value="growth">One I am growing</option>
+                            </select>
+                            {p.goal_type==="new"&&<div className="text-xs text-slate-500 mt-1">{curEnr>0?`Has run: ${curEnr} enrolled.  Counts as 1 point.`:"Counts once it has run and actual enrollment is entered."}</div>}
+                          </div>
+                          {p.goal_type==="growth"&&(<>
+                            <div>
+                              <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Last year's enrollment (baseline)</label>
+                              <input type="number" min="0" value={p.goal_baseline??""} onChange={e=>setField("goal_baseline")(e.target.value===""?null:parseInt(e.target.value)||0)} className="mt-1 w-full rounded border border-slate-200 px-3 py-2 text-sm bg-white" placeholder={priorEnr>0?String(priorEnr):"enter last year's number"}/>
+                              <div className="text-xs text-slate-500 mt-1">{priorRec?`FY ${prior} record shows ${priorEnr}.`:`No FY ${prior} record found; type last year's enrollment.`}</div>
+                            </div>
+                            <div>
+                              <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Where it stands</label>
+                              <div className="mt-1 rounded px-3 py-2 text-sm" style={{background:"#fff",border:"1px solid #E2E8F0"}}>
+                                {baseline>0?<>
+                                  <div>Target: <b>{targetEnr}</b> (+{Math.round(gcfg.growthGoalPct*100)}%)</div>
+                                  <div>Now: <b>{curEnr||0}</b>{growthPct!=null&&<span style={{color:growthPct>=gcfg.growthGoalPct?"#4A6B00":"#8A5E00"}}> ({growthPct>=0?"+":""}{Math.round(growthPct*100)}%)</span>}</div>
+                                  <div className="text-xs mt-0.5" style={{color:growthPct!=null&&growthPct>=gcfg.growthGoalPct?"#4A6B00":"#8A7A6A"}}>{growthPct!=null&&growthPct>=gcfg.growthGoalPct?"✓ Met.  Counts as 1 point.":curEnr>0?`${Math.max(0,targetEnr-curEnr)} more to reach it.`:"Updates from actual enrollment."}</div>
+                                </>:<span className="text-slate-500 text-xs">Enter the baseline first.</span>}
+                              </div>
+                            </div>
+                          </>)}
+                          <div className={p.goal_type==="growth"?"sm:col-span-3":"sm:col-span-2"}>
+                            <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">What you are doing (optional)</label>
+                            <input type="text" value={p.goal_note||""} onChange={e=>setField("goal_note")(e.target.value)} className="mt-1 w-full rounded border border-slate-200 px-3 py-2 text-sm bg-white" placeholder="e.g. added a second section, new marketing push, moved to Saturday mornings"/>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
           {sec==="budgeted"&&(
@@ -3856,32 +3925,43 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
             const breakEvenRev=basisCost;
             const breakEvenFee=enrollment>0&&breakEvenRev>0?breakEvenRev/enrollment:null;
             // Suggested fee — identical rule and numbers to the Manager Fee Report
-            const sugCalc=enrollment>0&&basisCost>0?calcSuggestedFee(basisCRPct,feeTarget,basisCR,p.fee>0?p.fee:0):{fee:null,reason:"no-target"};
+            const feePolicy=(c=>({years:c.feePhaseYears,stepCap:c.feeStepCap}))(getFyConfig(p.year));
+            const sugCalc=enrollment>0&&basisCost>0?calcSuggestedFee(basisCRPct,feeTarget,basisCR,p.fee>0?p.fee:0,feePolicy):{fee:null,reason:"no-target"};
             const sugFee=sugCalc.fee;
             const feeGap=sugFee!=null&&currentFee!=null?sugFee-currentFee:null;
             const onTarget=svcTarget?(svcTarget.expectSubsidy?basisCRPct<=svcTarget.max+0.01:basisCRPct>=svcTarget.min):true;
             const oodBelowID=p.fee_ood>0&&p.fee>0&&p.fee_ood<p.fee;
             const showGapFields=svcTarget&&!onTarget&&gap>0;
-            // Three year fee path (110% method): grow expenses 3%/yr, set the
-            // revenue goal at the target floor of year 3 cost, spread the fee change evenly.
+            // Fee path: grow expenses 3%/yr, set the revenue goal at the target floor of the
+            // final year's cost, spread the fee change evenly over the phase in period, and
+            // never step more than the annual cap.  If the cap cannot get there in time the
+            // program is flagged for sunset review.
             const EXP_GROWTH=0.03;
+            const PATH_YEARS=feePolicy.years||5;
+            const PATH_CAP=feePolicy.stepCap||0;
             const threeYear=(()=>{
               if(!feeTarget||feeTarget.expectSubsidy||enrollment<=0||basisCost<=0||currentFee==null||currentFee<=0) return null;
-              const cost3=basisCost*Math.pow(1+EXP_GROWTH,3);
+              const N=PATH_YEARS;
+              const cost3=basisCost*Math.pow(1+EXP_GROWTH,N);
               const goalRev=feeTarget.lo*cost3;
               const ceilRev=feeTarget.hi>0?feeTarget.hi*cost3:null;
               const curRev=basisRevenue>0?basisRevenue:currentFee*enrollment;
-              let needPct=goalRev/curRev-1;          // total revenue change needed over 3 yrs
+              let needPct=goalRev/curRev-1;          // total revenue change needed over the period
               let mode="to-floor";
-              if(needPct<=0){                          // already at or above the floor of yr-3 cost
-                // hold the line with inflation, but never push past the ceiling
-                needPct=Math.pow(1+EXP_GROWTH,3)-1;
+              if(needPct<=0){                          // already at or above the floor of final year cost
+                needPct=Math.pow(1+EXP_GROWTH,N)-1;
                 if(ceilRev!=null) needPct=Math.min(needPct,Math.max(0,ceilRev/curRev-1));
                 mode="inflation";
               }
-              const perYear=Math.pow(1+needPct,1/3)-1;
-              const fees=[1,2,3].map(y=>currentFee*Math.pow(1+perYear,y));
-              return {cost3,goalRev,curRev,needPct,perYear,fees,mode};
+              let perYear=Math.pow(1+needPct,1/N)-1;
+              let yearsNeeded=N, capped=false;
+              if(PATH_CAP>0&&perYear>PATH_CAP){
+                capped=true; perYear=PATH_CAP;
+                yearsNeeded=Math.ceil(Math.log(1+needPct)/Math.log(1+PATH_CAP));
+                if(yearsNeeded>N) mode="sunset";
+              }
+              const fees=Array.from({length:N},(_,i)=>currentFee*Math.pow(1+perYear,i+1));
+              return {cost3,goalRev,curRev,needPct,perYear,fees,mode,N,capped,yearsNeeded};
             })();
 
             // Live calculations from entered values
@@ -4037,35 +4117,37 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                   <div className="rounded border border-slate-200 overflow-hidden">
                     <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between" style={{background:"#F5F3EE"}}>
                       <div>
-                        <div className="text-xs font-bold text-slate-800 uppercase tracking-widest">Three Year Fee Path</div>
+                        <div className="text-xs font-bold text-slate-800 uppercase tracking-widest">{threeYear.N} Year Fee Path</div>
                         <div className="text-xs text-slate-700 mt-0.5">
                           {threeYear.mode==="to-floor"
-                            ?"Moves the fee to the target floor in three equal steps so the increase is manageable for participants."
+                            ?(threeYear.capped?`Reaches the target floor in ${threeYear.yearsNeeded} years at the ${Math.round(PATH_CAP*100)}% annual cap.`:`Moves the fee to the target floor in ${threeYear.N} equal steps so the increase is manageable for participants.`)
+                            :threeYear.mode==="sunset"
+                            ?`Even at the ${Math.round(PATH_CAP*100)}% annual cap this program cannot reach its target floor within ${threeYear.N} years (it would take ${threeYear.yearsNeeded}).  Pricing alone will not fix it: run the four test review and decide whether to redesign, partner, cut cost, or sunset.`
                             :"Already at or above the target floor.  Keeps pace with 3% cost growth so the program does not slide below it."}
                         </div>
                       </div>
-                      <span className="text-xs font-bold px-2 py-1 rounded shrink-0" style={{background:"#E6F6FB",color:"#007A99"}}>110% method</span>
+                      <span className="text-xs font-bold px-2 py-1 rounded shrink-0" style={{background:threeYear.mode==="sunset"?"#FDECEA":"#E6F6FB",color:threeYear.mode==="sunset"?"#B42318":"#007A99"}}>{threeYear.mode==="sunset"?"Sunset review":"110% method"}</span>
                     </div>
                     <div className="p-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <div className="space-y-1 text-xs text-slate-700">
                         <div className="flex justify-between"><span>Current total cost ({basisLabel})</span><span className="font-mono font-semibold">{dollar(Math.round(basisCost))}</span></div>
-                        <div className="flex justify-between"><span>Cost in 3 years at 3%/yr growth</span><span className="font-mono font-semibold">{dollar(Math.round(threeYear.cost3))}</span></div>
-                        <div className="flex justify-between"><span>Revenue goal ({pct(feeTarget.lo)} of year 3 cost)</span><span className="font-mono font-semibold">{dollar(Math.round(threeYear.goalRev))}</span></div>
+                        <div className="flex justify-between"><span>Cost in {threeYear.N} years at 3%/yr growth</span><span className="font-mono font-semibold">{dollar(Math.round(threeYear.cost3))}</span></div>
+                        <div className="flex justify-between"><span>Revenue goal ({pct(feeTarget.lo)} of year {threeYear.N} cost)</span><span className="font-mono font-semibold">{dollar(Math.round(threeYear.goalRev))}</span></div>
                         <div className="flex justify-between"><span>Current revenue</span><span className="font-mono font-semibold">{dollar(Math.round(threeYear.curRev))}</span></div>
-                        <div className="flex justify-between border-t border-slate-100 pt-1 mt-1 font-bold text-slate-800"><span>Revenue needs to change</span><span className="font-mono">{threeYear.needPct>=0?"+":""}{(threeYear.needPct*100).toFixed(1)}% over 3 years</span></div>
-                        <div className="text-slate-500">Assumes enrollment stays at {enrollment}.  Fee changes are spread evenly: {(threeYear.perYear*100).toFixed(1)}% per year.</div>
+                        <div className="flex justify-between border-t border-slate-100 pt-1 mt-1 font-bold text-slate-800"><span>Revenue needs to change</span><span className="font-mono">{threeYear.needPct>=0?"+":""}{(threeYear.needPct*100).toFixed(1)}% over {threeYear.N} years</span></div>
+                        <div className="text-slate-500">Assumes enrollment stays at {enrollment}.  {threeYear.capped?`Steps are held to the ${Math.round(PATH_CAP*100)}% annual cap.`:`Fee changes are spread evenly: ${(threeYear.perYear*100).toFixed(1)}% per year.`}</div>
                       </div>
-                      <div className="flex items-end justify-around gap-2">
-                        {[{label:"Now",fee:currentFee},{label:"Year 1",fee:threeYear.fees[0]},{label:"Year 2",fee:threeYear.fees[1]},{label:"Year 3",fee:threeYear.fees[2]}].map((st,i)=>(
-                          <div key={st.label} className="text-center flex-1">
-                            <div className="text-base font-black" style={{color:i===0?"#5C462B":i===3?"#007A99":"#3d2b1a"}}>{dollar(Math.ceil(st.fee))}</div>
+                      <div className="flex items-end justify-around gap-2 flex-wrap">
+                        {[{label:"Now",fee:currentFee},...threeYear.fees.map((f,i)=>({label:`Year ${i+1}`,fee:f}))].map((st,i)=>(
+                          <div key={st.label} className="text-center flex-1" style={{minWidth:56}}>
+                            <div className="text-base font-black" style={{color:i===0?"#5C462B":i===threeYear.N?(threeYear.mode==="sunset"?"#B42318":"#007A99"):"#3d2b1a"}}>{dollar(Math.ceil(st.fee))}</div>
                             <div className="text-xs text-slate-600">{st.label}</div>
                             {i>0&&<div className="text-xs text-slate-400">+{dollar(Math.ceil(st.fee)-Math.ceil(i===1?currentFee:threeYear.fees[i-2]))}</div>}
                           </div>
                         ))}
                       </div>
                     </div>
-                    <div className="px-4 pb-3 text-xs text-slate-500">Year 3 fee × {enrollment} enrolled = {dollar(Math.round(Math.ceil(threeYear.fees[2])*enrollment))} revenue, against {dollar(Math.round(threeYear.cost3))} projected cost ({pct(Math.ceil(threeYear.fees[2])*enrollment/threeYear.cost3)} CR).  Write the year 1 fee into Target fee below to document the decision.</div>
+                    <div className="px-4 pb-3 text-xs text-slate-500">Year {threeYear.N} fee × {enrollment} enrolled = {dollar(Math.round(Math.ceil(threeYear.fees[threeYear.N-1])*enrollment))} revenue, against {dollar(Math.round(threeYear.cost3))} projected cost ({pct(Math.ceil(threeYear.fees[threeYear.N-1])*enrollment/threeYear.cost3)} CR).  Write the year 1 fee into Target fee below to document the decision.</div>
                   </div>
                 )}
 
@@ -6654,7 +6736,9 @@ function crGap(crPct, target) {
 //   Within target range → current fee + 3%, capped so CR doesn't exceed ceiling
 //   Above target ceiling → hold (no increase; already over-recovering)
 //   No target / no cost data → null (no suggestion)
-function calcSuggestedFee(crPct, target, cr, currentFee) {
+// policy = {years, stepCap} from getFyConfig (feePhaseYears, feeStepCap).  Without it the
+// below floor case jumps straight to the floor fee, as before.
+function calcSuggestedFee(crPct, target, cr, currentFee, policy=null) {
   if (!target || cr.total <= 0 || cr.enrollment <= 0) return {fee:null, reason:"no-target"};
   const enrollment = cr.enrollment;
   const totalCost  = cr.total;
@@ -6670,8 +6754,19 @@ function calcSuggestedFee(crPct, target, cr, currentFee) {
   const base = currentFee > 0 ? currentFee : (cr.revenue / enrollment);
   const feeAt = pct => (crPct > 0 && base > 0) ? base * pct / crPct : (pct * totalCost) / enrollment;
   if (crPct < target.lo) {
-    // Below floor: raise to floor
-    return {fee: Math.ceil(feeAt(target.lo)), reason:"below-floor"};
+    // Below floor: the fee that reaches the floor
+    const needed = feeAt(target.lo);
+    const stepCap = policy && policy.stepCap > 0 ? policy.stepCap : null;
+    if (!stepCap || !(base > 0)) return {fee: Math.ceil(needed), reason:"below-floor", targetFee: Math.ceil(needed)};
+    const oneStep = base * (1 + stepCap);
+    if (needed <= oneStep + 0.005) return {fee: Math.ceil(needed), reason:"below-floor", targetFee: Math.ceil(needed)};
+    // Too big for one year: move the fee by the annual cap and report how long the path is.
+    // Cost keeps growing about 3% a year while the fee climbs, so the gap closes at the
+    // cap rate net of that growth.
+    const years = Math.ceil(Math.log(needed / base) / Math.log((1 + stepCap) / 1.03));
+    const phaseYears = policy.years > 0 ? policy.years : 5;
+    const reachable = years <= phaseYears;
+    return {fee: Math.ceil(oneStep), reason: reachable ? "phased" : "beyond-cap", targetFee: Math.ceil(needed), yearsToTarget: years, phaseYears, stepCap};
   }
   if (crPct > target.hi && target.hi > 0) {
     // Above ceiling: hold
@@ -6706,7 +6801,7 @@ function feeRowFlags(p, cr, revPerPart, currentFee) {
 
 // Plain language explanation of one Fee Report row — the same numbers the row
 // was computed from, shown step by step so staff can check the math themselves.
-function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugReason, flags}) {
+function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugReason, flags, sug=null}) {
   const pa  = withUmbrellaActuals(p);
   const cfg = getFyConfig(p.year);
   const customWL = parseFloat(pa.act_custom_workload)||0;
@@ -6750,6 +6845,7 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
   if (sugReason==="subsidy") feeStory = <>This category ({target?.label}) is meant to be subsidized by tax dollars.  The app never suggests a fee increase for it.  If you want it to recover more, that is a board level policy change, not a pricing fix.</>;
   else if (sugReason==="no-target") feeStory = <>No service category target, or no cost or enrollment data, so there is nothing to compare the fee against.</>;
   else if (sugReason==="below-floor") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{feeFormula(target.lo)} = <b>{$$(floorFee)}</b></span>{scaled?" (today's fee scaled by the gap in cost recovery, so it works for a per class, per week or per season fee)":" per participant"}{feeBase!=null&&<> ({(suggestedFee-feeBase)>=0?"+":""}{$$(suggestedFee-feeBase)} vs the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)})</>}.  This assumes enrollment stays at {cr.enrollment} and all revenue comes from fees.</>;
+  else if (sugReason==="phased"||sugReason==="beyond-cap") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{feeFormula(target.lo)} = <b>{$$(floorFee)}</b></span>, which is {(floorFee/feeBase-1)>=0?"+":""}{((floorFee/feeBase-1)*100).toFixed(0)}% over the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)}.  Increases are capped at {Math.round((sug?.stepCap||cfg.feeStepCap)*100)}% a year, so this year's step is <span className="font-mono">{$$(feeBase)} × {(1+(sug?.stepCap||cfg.feeStepCap)).toFixed(2)} = <b>{$$(suggestedFee)}</b></span>.  At that pace, with cost growing 3% a year, the floor is about {sug?.yearsToTarget} years away{sugReason==="beyond-cap"?<>, longer than the {sug?.phaseYears} year phase in period.  <b style={{color:"#B42318"}}>Sunset review:</b> pricing alone will not close this gap.  Run the four test review and decide whether to redesign, find a partner, cut cost, or divest.  Keep the capped step in the meantime.</>:<>, inside the {sug?.phaseYears} year phase in period, so keep stepping each year and watch enrollment.</>}  This assumes enrollment stays at {cr.enrollment}.</>;
   else if (sugReason==="in-range") feeStory = <>{pc(cr.crPct)} is inside the {target.label} band, so the app applies a 3% inflation increase: <span className="font-mono">{$$(feeBase)} × 1.03 = {$$(feeBase*1.03)}</span>{ceilFee!=null&&<>, capped at the fee that would hit the {pc(target.hi)} ceiling (<span className="font-mono">{feeFormula(target.hi)} = {$$(ceilFee)}</span>)</>}.  Result: <b>{$$(suggestedFee)}</b>.</>;
   else if (sugReason==="above-ceiling") feeStory = <>{pc(cr.crPct)} is above the {pc(target.hi)} ceiling.  The program is already over recovering, so the app says hold.  Consider whether the extra margin is intentional or whether the fee could come down to grow enrollment.</>;
   else feeStory = <>No actuals yet.  Enter actual revenue, enrollment and costs on the program's Actuals tab.</>;
@@ -6878,7 +6974,9 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     const target     = getCRTarget(p);
     const currentFee = parseFloat(p.fee)||0;
     const currentOOD = parseFloat(p.fee_ood)||0;
-    const {fee:suggestedFee, reason:sugReason} = hasActuals ? calcSuggestedFee(crPct, target, cr, currentFee) : {fee:null, reason:"no-data"};
+    const fyc        = getFyConfig(p.year);
+    const sug        = hasActuals ? calcSuggestedFee(crPct, target, cr, currentFee, {years:fyc.feePhaseYears, stepCap:fyc.feeStepCap}) : {fee:null, reason:"no-data"};
+    const suggestedFee=sug.fee, sugReason=sug.reason;
     const feeBase    = currentFee>0 ? currentFee : revPerPart;
     const dollarChange = (suggestedFee!=null && feeBase!=null && feeBase>0) ? suggestedFee - feeBase : null;
     const flags      = hasActuals ? feeRowFlags(p, cr, revPerPart, currentFee) : [];
@@ -6893,7 +6991,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     const newRevenue = decided && feeBase!=null && feeBase>0 ? (cr.revenue>0 ? cr.revenue*(feeNext/feeBase) : feeNext*cr.enrollment) : null;
     const impact     = newRevenue!=null ? newRevenue-cr.revenue : null;
     const nextCR     = newRevenue!=null && hasActuals && cr.total>0 ? newRevenue/(cr.total*1.03) : null;  // next year cost +3%
-    return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, sugReason, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, contractual:!!p.fee_contractual, note:p.fee_note||""};
+    return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, sugReason, sug, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, contractual:!!p.fee_contractual, note:p.fee_note||""};
   }),[activeProgs, ov]);
 
   const rows = useMemo(()=>{
@@ -6904,7 +7002,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     else if (filterFlag==="clean")      list = list.filter(r=>r.hasActuals&&r.warnCount===0);
     else if (filterFlag==="undecided")  list = list.filter(r=>!r.decided);
     else if (filterFlag==="decided")    list = list.filter(r=>r.decided);
-    else if (filterFlag==="raise")      list = list.filter(r=>r.sugReason==="below-floor");
+    else if (filterFlag==="raise")      list = list.filter(r=>["below-floor","phased","beyond-cap"].includes(r.sugReason));
+    else if (filterFlag==="sunset")     list = list.filter(r=>r.sugReason==="beyond-cap");
     const sorted=[...list].sort((a,b)=>{
       let va=0,vb=0;
       if      (sortCol==="name")        {va=a.p.name||"";     vb=b.p.name||"";}
@@ -6926,7 +7025,9 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   function toggleSort(col){ if(sortCol===col) setSortDir(d=>d==="asc"?"desc":"asc"); else {setSortCol(col); setSortDir("asc");} }
 
   const compareOn     = rows.some(r=>r.propCR!=null);
-  const belowFloor    = rows.filter(r=>r.sugReason==="below-floor").length;
+  const belowFloor    = rows.filter(r=>["below-floor","phased","beyond-cap"].includes(r.sugReason)).length;
+  const sunsetN       = rows.filter(r=>r.sugReason==="beyond-cap").length;
+  const policyFY      = getFyConfig(currentFY);
   const noData        = rows.filter(r=>r.sugReason==="no-data").length;
   const needsCheck    = rows.filter(r=>r.warnCount>0).length;
   const decidedN      = rows.filter(r=>r.decided).length;
@@ -6938,6 +7039,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   const fmtPct = n => ((n||0)*100).toFixed(1)+"%";
   const reasonText = r =>
     r==="below-floor"   ? "Raise to target floor" :
+    r==="phased"        ? "Step toward target floor (annual cap)" :
+    r==="beyond-cap"    ? "Annual cap step; target out of reach, sunset review" :
     r==="in-range"      ? "3% inflation increase" :
     r==="above-ceiling" ? "Hold (above ceiling)" :
     r==="subsidy"       ? "Subsidized category — no increase" :
@@ -6949,7 +7052,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     const next=Math.round(r.suggestedFee);
     const patch={fee_next:next};
     if(r.currentOOD>0&&r.currentFee>0) patch.fee_next_nonres=Math.round(next*(r.currentOOD/r.currentFee));
-    if(!r.note) patch.fee_note=reasonText(r.sugReason)+(r.sugReason==="below-floor"?` (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:"");
+    if(!r.note) patch.fee_note=r.sugReason==="phased"?`Year 1 of ${r.sug.yearsToTarget} toward $${r.sug.targetFee} (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:r.sugReason==="beyond-cap"?`Capped increase; target $${r.sug.targetFee} not reachable in ${r.sug.phaseYears} years, sunset review (CR ${fmtPct(r.crPct)})`:reasonText(r.sugReason)+(r.sugReason==="below-floor"?` (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:"");
     savePatch(r.p.id,patch);
   }
   async function fillAllUndecided(){
@@ -6973,13 +7076,14 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   const esc = v=>{const s=String(v??"");return s.includes(",")||s.includes('"')||s.includes("\n")?`"${s.replace(/"/g,'""')}"`:`${s}`;};
   function download(name,lines){ const blob=new Blob([lines.join("\n")],{type:"text/csv"}); const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=name; a.click(); URL.revokeObjectURL(url); }
   function exportAnalysis(){
-    const headers=["Program","Area","Staff","Service Category",`Fee FY ${currentFY} (R)`,`Fee FY ${currentFY} (OOD)`,"Rev/Participant","Enrollment","Revenue","Total Cost","CR%","Target CR","Suggested Fee","$ Change","Reason",`Fee FY ${nxt} (R)`,`Fee FY ${nxt} (OOD)`,"Contractual","Comment","Revenue impact","Data Flags"];
+    const headers=["Program","Area","Staff","Service Category",`Fee FY ${currentFY} (R)`,`Fee FY ${currentFY} (OOD)`,"Rev/Participant","Enrollment","Revenue","Total Cost","CR%","Target CR","Suggested Fee","$ Change","Reason","Fee at target floor","Years to target",`Fee FY ${nxt} (R)`,`Fee FY ${nxt} (OOD)`,"Contractual","Comment","Revenue impact","Data Flags"];
     const dataRows=rows.map(r=>[r.p.name||"",r.p.area||"",r.p.staff_name||"",r.p.service_category||"",
       r.currentFee>0?r.currentFee.toFixed(2):"", r.currentOOD>0?r.currentOOD.toFixed(2):"",
       r.revPerPart!=null?r.revPerPart.toFixed(2):"", r.cr.enrollment||0, Math.round(r.cr.revenue||0), Math.round(r.cr.total||0),
       r.hasActuals?(r.crPct*100).toFixed(1)+"%":"", r.target?r.target.label:"",
       r.suggestedFee!=null?r.suggestedFee.toFixed(2):(r.sugReason==="above-ceiling"?"hold":""),
       r.dollarChange!=null?(r.dollarChange>=0?"+":"")+r.dollarChange.toFixed(2):"", reasonText(r.sugReason),
+      r.sug&&r.sug.targetFee!=null?r.sug.targetFee.toFixed(2):"", r.sug&&r.sug.yearsToTarget!=null?r.sug.yearsToTarget:(r.sugReason==="below-floor"?1:""),
       r.feeNext!=null?r.feeNext.toFixed(2):"", r.feeNextOOD!=null?r.feeNextOOD.toFixed(2):"", r.contractual?"X":"", r.note,
       r.impact!=null?Math.round(r.impact):"", r.flags.filter(f=>f.warn).map(f=>f.text).join("; ")].map(esc).join(","));
     download(`${DISTRICT_CONFIG.reportPrefix}-Fee-Analysis-FY${currentFY}.csv`,[headers.join(","),...dataRows]);
@@ -7017,11 +7121,12 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-7">
         {[
           {label:"Programs",        value:String(rows.length),                 color:"#00A9CE"},
           {label:"Revenue this FY", value:fmt$0(totalRevenue),                 color:"#00A9CE"},
           {label:"Need increase",   value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:"below target floor"},
+          {label:"Sunset review",   value:String(sunsetN),                     color:sunsetN>0?"#B42318":"#4A6B00", sub:`target out of reach in ${policyFY.feePhaseYears} yrs at ${Math.round(policyFY.feeStepCap*100)}%/yr`},
           {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:"next FY fee entered"},
           {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"this FY revenue scaled by the fee change"},
           {label:"Check data",      value:String(needsCheck),                  color:needsCheck>0?"#8A5E00":"#4A6B00", sub:`${noData} with no actuals`},
@@ -7052,6 +7157,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
             <option value="undecided">Still to decide</option>
             <option value="decided">Decided</option>
             <option value="raise">Needs an increase</option>
+            <option value="sunset">Sunset review (target out of reach)</option>
             <option value="needs-attention">Needs data check ⚠</option>
             <option value="clean">Complete data only</option>
           </select>
@@ -7078,9 +7184,10 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
         <span><span style={{color:"#E35205",fontWeight:700}}>●</span> Raise to floor</span>
         <span><span style={{color:"#007A99",fontWeight:700}}>●</span> 3% increase</span>
         <span><span style={{color:"#4A6B00",fontWeight:700}}>●</span> Hold</span>
+        <span><span style={{color:"#B42318",fontWeight:700}}>●</span> Sunset review</span>
         <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
         <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
-        <span className="ml-2" style={{color:"#A09080"}}>Fees are per participant.  Boxes save as you leave them.  Click a program name for the math behind its row.</span>
+        <span className="ml-2" style={{color:"#A09080"}}>Increases are capped at {Math.round(policyFY.feeStepCap*100)}% a year and phased over up to {policyFY.feePhaseYears} years (set in Formula Config).  Boxes save as you leave them.  Click a program name for the math.</span>
       </div>
 
       <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflowX:"auto",background:"#fff"}}>
@@ -7114,8 +7221,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
             {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
             {rows.map((row,i)=>{
               const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
-              const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"?"#E35205":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
-              const sugWord = sugReason==="below-floor"?"Raise to floor":sugReason==="in-range"?"3% increase":sugReason==="above-ceiling"?"already above the target band":sugReason==="subsidy"?"no increase by policy":"";
+              const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"||sugReason==="phased"?"#E35205":sugReason==="beyond-cap"?"#B42318":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
+              const sugWord = sugReason==="below-floor"?"Raise to floor":sugReason==="phased"?`Year 1 of ${row.sug.yearsToTarget} toward $${row.sug.targetFee.toLocaleString()}`:sugReason==="beyond-cap"?`Capped step. Floor is $${row.sug.targetFee.toLocaleString()}, ${row.sug.yearsToTarget} years away. Sunset review.`:sugReason==="in-range"?"3% increase":sugReason==="above-ceiling"?"already above the target band":sugReason==="subsidy"?"no increase by policy":"";
               const noDataCell = <span style={{color:"#C8B8A8",fontStyle:"italic",fontSize:"12px"}}>No data</span>;
               const isOpen = expanded===p.id;
               const gk=groupKey(row); const showGroup=groupBy!=="none"&&(i===0||groupKey(rows[i-1])!==gk);
@@ -7150,12 +7257,12 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                     {hasActuals?fmtPct(crPct):noDataCell}
                     {row.propCR!=null&&<div style={{fontSize:"11px",fontWeight:600,color:"#8A5E00"}} title="Proposed method">{fmtPct(row.propCR)}</div>}
                   </td>
-                  <td style={{...cell,whiteSpace:"nowrap"}}>
-                    <div style={{fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:accentColor}}>
+                  <td style={cell}>
+                    <div style={{fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:accentColor,whiteSpace:"nowrap"}}>
                       {!hasActuals?noDataCell:suggestedFee!=null?fmt$(suggestedFee):<span style={{color:"#A09080",fontWeight:400,fontFamily:"inherit",fontSize:"13px"}}>{sugReason==="subsidy"?"Subsidized":"Hold"}</span>}
                       {warnCount>0&&suggestedFee!=null&&<span style={{fontSize:"10px",color:"#8A5E00",marginLeft:4,fontWeight:400,fontFamily:"inherit"}}>verify</span>}
                     </div>
-                    {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600}}>{sugWord}</div>}
+                    {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600,whiteSpace:"normal",lineHeight:1.3}}>{sugWord}</div>}
                     {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
                   </td>
                   <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/></td>
@@ -7186,7 +7293,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                 {isOpen&&(
                   <tr style={{borderBottom:"1px solid rgba(92,70,43,0.12)"}}>
                     <td colSpan={9} style={{padding:0}}>
-                      <FeeMathPanel p={{...p}} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags}/>
+                      <FeeMathPanel p={{...p}} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags} sug={row.sug}/>
                       {onOpenProgram&&(
                         <div className="px-4 pb-3" style={{background:"#FBFAF7"}}>
                           <button onClick={()=>onOpenProgram(p)} className="text-xs font-bold" style={{color:"#00A9CE",background:"none",border:"none",padding:0,cursor:"pointer"}}>Open program → fix the data or see the 3 year fee path on the Pricing tab</button>
@@ -7204,10 +7311,141 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
 
       <div className="text-xs space-y-1" style={{color:"#A09080"}}>
         <div><b>How to use it.</b>  Work one area at a time.  For each program: check the ⚠ flags if any, look at CR% against the target band and the suggested fee, then type next year's fee (or click "use suggested" / "hold"), tick Contractual if an outside instructor runs it, and write the one line comment the board will read.  When every row in an area is decided, export the board layout CSV; it matches the Master Fee Report columns (program, this year's fee, next year's fee, contractual, comments) block by block.</div>
-        <div>Suggested fee rule: below the target floor → the fee that reaches the floor.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
+        <div>Suggested fee rule: below the target floor → the fee that reaches the floor, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee in one year.  When the floor is further away than that, the suggestion is this year's capped step and the row says how many years the path takes.  If the path is longer than {policyFY.feePhaseYears} years the program is marked Sunset review: pricing alone will not get it there, so it goes to the four test review (redesign, partner, reduce cost, or divest) rather than being priced out of reach.  Both numbers are set in Formula Config.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
         <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is this year's revenue scaled by the fee change (next fee ÷ this year's fee, or ÷ rev/part when no fee is entered), minus this year's revenue; it assumes enrollment holds.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
         {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Guide & Resources → Formula Config → step 5).  It is a preview only; targets and suggested fees still use the current method until a manager adopts it.</div>}
       </div>
+    </div>
+  );
+}
+
+// Manager view of the staff growth requirement: who earmarked what, whether it has
+// run or grown, points earned against the target, by fiscal year with history.
+function growthRowsFor(programs, fy){
+  const cfg=getFyConfig(fy);
+  const live=programs.filter(p=>!p.is_archived&&!p.is_deleted&&p.year===fy&&p.goal_type);
+  const byStaff={};
+  live.forEach(p=>{
+    const pa=withUmbrellaActuals(p);
+    const cur=parseInt(pa.act_enrollment)||0;
+    const baseline=parseInt(p.goal_baseline)||0;
+    const growth=p.goal_type==="growth"&&baseline>0&&cur>0?cur/baseline-1:null;
+    const met=p.goal_type==="new"?cur>0:(growth!=null&&growth>=cfg.growthGoalPct);
+    const status=p.goal_type==="new"?(cur>0?"Ran":"Not run yet"):(baseline<=0?"No baseline":cur<=0?"No actuals yet":met?"Met":"Short");
+    const item={p,cur,baseline,growth,met,status,target:baseline>0?Math.ceil(baseline*(1+cfg.growthGoalPct)):null};
+    const key=(p.staff_name||"Unassigned").trim();
+    (byStaff[key]=byStaff[key]||{staff:key,items:[],points:0,newN:0,growthN:0}).items.push(item);
+    if(met) byStaff[key].points+=1;
+    if(p.goal_type==="new") byStaff[key].newN+=1; else byStaff[key].growthN+=1;
+  });
+  return {cfg, rows:Object.values(byStaff).sort((a,b)=>a.staff.localeCompare(b.staff))};
+}
+function GrowthGoalsTab({programs, onOpenProgram}){
+  const fys=useMemo(()=>[...new Set(programs.filter(p=>!p.is_archived&&!p.is_deleted).map(p=>p.year).filter(Boolean))].sort(),[programs]);
+  const current=(()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
+  const [fy,setFy]=useState(fys.includes(current)?current:(fys[fys.length-1]||current));
+  const {cfg,rows}=useMemo(()=>growthRowsFor(programs,fy),[programs,fy]);
+  // Every staff member with a program this year, so people with nothing earmarked show up too
+  const allStaff=useMemo(()=>[...new Set(programs.filter(p=>!p.is_archived&&!p.is_deleted&&p.year===fy).map(p=>(p.staff_name||"").trim()).filter(Boolean))].sort(),[programs,fy]);
+  const missing=allStaff.filter(sn=>!rows.some(r=>r.staff===sn));
+  const history=useMemo(()=>fys.map(y=>{const g=growthRowsFor(programs,y);return {fy:y,cfg:g.cfg,byStaff:Object.fromEntries(g.rows.map(r=>[r.staff,r.points]))};}),[programs,fys]);
+  const histStaff=[...new Set(history.flatMap(h=>Object.keys(h.byStaff)))].sort();
+  const metN=rows.filter(r=>r.points>=cfg.growthGoalPoints).length;
+  const esc=v=>{const t=String(v??"");return /[",\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;};
+  function exportCSV(){
+    const lines=[["Staff","Program","Type","Baseline","Target","Current enrollment","Growth","Status","Counts","Note"].join(",")];
+    rows.forEach(r=>r.items.forEach(it=>lines.push([r.staff,it.p.name,it.p.goal_type==="new"?"New program":"Growth program",it.baseline||"",it.target||"",it.cur||"",it.growth!=null?Math.round(it.growth*100)+"%":"",it.status,it.met?"1":"0",it.p.goal_note||""].map(esc).join(","))));
+    const blob=new Blob([lines.join("\n")],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`${DISTRICT_CONFIG.reportPrefix}-Growth-Goals-FY${fy}.csv`;a.click();
+  }
+  const pill=(ok,text,warn=false)=><span className="text-xs font-bold px-2 py-0.5 rounded" style={{background:ok?"#EEF5E0":warn?"#FFF4DC":"#F3EFE8",color:ok?"#4A6B00":warn?"#8A5E00":"#6B5744"}}>{text}</span>;
+  return (
+    <div className="p-4 space-y-4">
+      <div className="rounded p-4 text-white flex items-start justify-between gap-4 flex-wrap" style={{background:"#5C462B"}}>
+        <div>
+          <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager view · FY {fy}</div>
+          <div className="text-lg font-black">Growth Goals</div>
+          <div className="text-xs mt-1 max-w-2xl" style={{color:"rgba(255,255,255,0.75)"}}>
+            Every staff member needs {cfg.growthGoalPoints} points a year.  A new program earns a point once it has run with enrollment.  A program earmarked for growth earns a point when actual enrollment is {Math.round(cfg.growthGoalPct*100)}% or more above last year's baseline.  Staff earmark programs on the program record (Info tab).  The numbers here come straight from the program actuals, so they update as actuals are entered.
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5 shrink-0">
+          <label className="text-xs font-bold flex items-center gap-2" style={{color:"rgba(255,255,255,0.8)"}}>Fiscal year
+            <select value={fy} onChange={e=>setFy(e.target.value)} className="text-xs rounded px-2 py-1" style={{color:"#3d2b1a"}}>{fys.map(y=><option key={y} value={y}>FY {y}</option>)}</select>
+          </label>
+          <button onClick={exportCSV} className="text-xs font-bold px-3 py-2 rounded" style={{background:"rgba(255,255,255,0.15)",color:"#fff",border:"1px solid rgba(255,255,255,0.3)"}}>⬇ CSV</button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[
+          {label:"Staff with earmarks",value:`${rows.length} of ${allStaff.length}`,color:"#00A9CE"},
+          {label:"Goal met",value:`${metN} of ${allStaff.length}`,color:metN===allStaff.length&&allStaff.length>0?"#4A6B00":"#E35205",sub:`${cfg.growthGoalPoints} points needed`},
+          {label:"New programs",value:String(rows.reduce((a,r)=>a+r.newN,0)),color:"#5C462B",sub:`${rows.reduce((a,r)=>a+r.items.filter(i=>i.p.goal_type==="new"&&i.met).length,0)} have run`},
+          {label:"Growth programs",value:String(rows.reduce((a,r)=>a+r.growthN,0)),color:"#5C462B",sub:`${rows.reduce((a,r)=>a+r.items.filter(i=>i.p.goal_type==="growth"&&i.met).length,0)} at +${Math.round(cfg.growthGoalPct*100)}% or better`},
+        ].map(s=>(
+          <div key={s.label} className="rounded p-3 text-center" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
+            <div className="text-xs uppercase font-bold tracking-wide mb-0.5" style={{color:"#5C462B"}}>{s.label}</div>
+            <div className="text-base font-black" style={{color:s.color}}>{s.value}</div>
+            {s.sub&&<div className="text-xs" style={{color:"#A09080"}}>{s.sub}</div>}
+          </div>
+        ))}
+      </div>
+      {rows.length===0&&<div className="rounded p-6 text-center text-sm" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)",color:"#A09080"}}>Nobody has earmarked a program for FY {fy} yet.  Staff do it on the program's Info tab: "Counts toward my growth goal."</div>}
+      <div className="space-y-3">
+        {rows.map(r=>{
+          const ok=r.points>=cfg.growthGoalPoints;
+          return (
+            <div key={r.staff} className="rounded overflow-hidden" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)",borderLeft:`4px solid ${ok?"#84BD00":"#E35205"}`}}>
+              <div className="px-4 py-2.5 flex items-center gap-3 flex-wrap" style={{background:"#F8F6F2"}}>
+                <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>{r.staff}</div>
+                {pill(ok,`${r.points} of ${cfg.growthGoalPoints} points`,!ok)}
+                <div className="text-xs" style={{color:"#8A7A6A"}}>{r.newN} new · {r.growthN} growth</div>
+              </div>
+              <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
+                <thead><tr style={{color:"#8A7A6A",fontSize:"11px",textTransform:"uppercase",letterSpacing:"0.06em"}}>
+                  <th style={{textAlign:"left",padding:"6px 16px",fontWeight:700}}>Program</th><th style={{textAlign:"left",padding:"6px 8px",fontWeight:700}}>Type</th><th style={{textAlign:"right",padding:"6px 8px",fontWeight:700}}>Baseline</th><th style={{textAlign:"right",padding:"6px 8px",fontWeight:700}}>Target</th><th style={{textAlign:"right",padding:"6px 8px",fontWeight:700}}>Now</th><th style={{textAlign:"right",padding:"6px 8px",fontWeight:700}}>Growth</th><th style={{textAlign:"left",padding:"6px 8px",fontWeight:700}}>Status</th><th style={{textAlign:"left",padding:"6px 8px",fontWeight:700}}>What they are doing</th>
+                </tr></thead>
+                <tbody>
+                  {r.items.map(it=>(
+                    <tr key={it.p.id} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}>
+                      <td style={{padding:"8px 16px",fontWeight:600,color:"#3d2b1a"}}>
+                        {onOpenProgram?<button onClick={()=>onOpenProgram(it.p)} style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer",fontWeight:600,textAlign:"left"}}>{it.p.name}</button>:it.p.name}
+                        <div className="text-xs font-normal" style={{color:"#A09080"}}>{it.p.season} · {it.p.area}</div>
+                      </td>
+                      <td style={{padding:"8px"}}>{it.p.goal_type==="new"?"New program":"Growth"}</td>
+                      <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace"}}>{it.p.goal_type==="growth"?(it.baseline||"—"):"—"}</td>
+                      <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace"}}>{it.target??"—"}</td>
+                      <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace",fontWeight:700}}>{it.cur||"—"}</td>
+                      <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace",fontWeight:700,color:it.growth==null?"#A09080":it.growth>=cfg.growthGoalPct?"#4A6B00":it.growth>=0?"#8A5E00":"#E35205"}}>{it.growth!=null?(it.growth>=0?"+":"")+Math.round(it.growth*100)+"%":"—"}</td>
+                      <td style={{padding:"8px"}}>{pill(it.met,it.status,!it.met&&(it.status==="Short"))}</td>
+                      <td style={{padding:"8px",color:"#5C462B"}}>{it.p.goal_note||""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        })}
+      </div>
+      {missing.length>0&&(
+        <div className="rounded p-3 text-xs" style={{background:"#FFF8E6",border:"1px solid #F6D58A",color:"#8A5E00"}}>
+          <b>No earmarks yet for FY {fy}:</b> {missing.join(", ")}
+        </div>
+      )}
+      {history.length>1&&(
+        <div className="rounded overflow-hidden" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
+          <div className="px-4 py-2.5 text-xs font-bold uppercase tracking-widest" style={{background:"#F8F6F2",color:"#5C462B"}}>Year by year · points earned</div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
+            <thead><tr style={{color:"#8A7A6A",fontSize:"11px",textTransform:"uppercase"}}><th style={{textAlign:"left",padding:"6px 16px"}}>Staff</th>{history.map(h=><th key={h.fy} style={{textAlign:"center",padding:"6px 8px"}}>FY {h.fy}<div style={{fontWeight:400,textTransform:"none"}}>need {h.cfg.growthGoalPoints}</div></th>)}</tr></thead>
+            <tbody>{histStaff.map(sn=>(
+              <tr key={sn} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}>
+                <td style={{padding:"6px 16px",fontWeight:600,color:"#3d2b1a"}}>{sn}</td>
+                {history.map(h=>{const pts=h.byStaff[sn];return <td key={h.fy} style={{textAlign:"center",padding:"6px 8px",fontFamily:"monospace",fontWeight:700,color:pts==null?"#C8B8A8":pts>=h.cfg.growthGoalPoints?"#4A6B00":"#E35205"}}>{pts==null?"—":pts}</td>;})}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      <div className="text-xs" style={{color:"#A09080"}}>Rules: a new program counts the year it first appears with actual enrollment above zero.  A growth program counts when actual enrollment reaches baseline × (1 + {Math.round(cfg.growthGoalPct*100)}%).  The baseline is last year's actual enrollment for the same program; staff can type it if there is no record for last year.  Points needed and the growth percent are set per fiscal year in Formula Config.</div>
     </div>
   );
 }
@@ -7283,7 +7521,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
           {id:"allocation",label:"💰 Allocation Calculator"},
           {id:"clubhouse",label:"🏫 Clubhouse Allocation"},
           {id:"feereport",label:"📈 Master Fee Report"},
-          ...(isManager?[{id:"fyconfig",label:"⚙️ Formula Config"},{id:"access",label:"🔑 Staff Access"}]:[]),
+          ...(isManager?[{id:"growth",label:"🌱 Growth Goals"},{id:"fyconfig",label:"⚙️ Formula Config"},{id:"access",label:"🔑 Staff Access"}]:[]),
         ].map(s=>(
           <button key={s.id} onClick={()=>setSec(s.id)}
             className={`px-5 py-3 text-sm font-semibold whitespace-nowrap border-b-2 transition ${sec===s.id?"font-semibold":"border-transparent text-slate-700 hover:text-slate-700"}`}
@@ -8151,6 +8389,9 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
       {sec==="feereport"&&(
         <FeeReportTab programs={programs} onOpenProgram={onOpenProgram}/>
       )}
+      {sec==="growth"&&isManager&&(
+        <GrowthGoalsTab programs={programs} onOpenProgram={onOpenProgram}/>
+      )}
       {sec==="access"&&isManager&&(
         <StaffPinAdmin db={db} staffName={staffName} programs={programs}/>
       )}
@@ -8926,7 +9167,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
 
   function addYear(fy){
     if(!fy||rows.find(r=>r.fiscal_year===fy)) return;
-    setRows(prev=>[{fiscal_year:fy,ft_salary:97700,facility_rate:3,admin_overhead:0.1,capital_rate_per_hr:0,capital_in_total:false,use_staff_costs:false,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null,proposed_use_staff_costs:true,overhead_worksheet:[],facility_worksheet:{},updated_by:"",_isNew:true},...prev]);
+    setRows(prev=>[{fiscal_year:fy,ft_salary:97700,facility_rate:3,admin_overhead:0.1,capital_rate_per_hr:0,capital_in_total:false,use_staff_costs:false,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null,proposed_use_staff_costs:true,fee_phase_years:5,fee_step_cap:0.15,growth_goal_pct:0.20,growth_goal_points:2,overhead_worksheet:[],facility_worksheet:{},updated_by:"",_isNew:true},...prev]);
     setFySel(fy);
   }
   function cancelRow(fy){setRows(prev=>prev.filter(r=>r.fiscal_year!==fy));}
@@ -8948,6 +9189,10 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
       proposed_facility_rate:merged.proposed_facility_rate===""||merged.proposed_facility_rate==null?null:parseFloat(merged.proposed_facility_rate),
       proposed_capital_rate_per_hr:merged.proposed_capital_rate_per_hr===""||merged.proposed_capital_rate_per_hr==null?null:parseFloat(merged.proposed_capital_rate_per_hr),
       proposed_use_staff_costs:merged.proposed_use_staff_costs!==false,
+      fee_phase_years:parseInt(merged.fee_phase_years)>0?parseInt(merged.fee_phase_years):5,
+      fee_step_cap:merged.fee_step_cap===""||merged.fee_step_cap==null?0.15:parseFloat(merged.fee_step_cap),
+      growth_goal_pct:merged.growth_goal_pct===""||merged.growth_goal_pct==null?0.20:parseFloat(merged.growth_goal_pct),
+      growth_goal_points:parseInt(merged.growth_goal_points)>0?parseInt(merged.growth_goal_points):2,
       overhead_worksheet:Array.isArray(merged.overhead_worksheet)?merged.overhead_worksheet:[],
       facility_worksheet:merged.facility_worksheet&&typeof merged.facility_worksheet==="object"?merged.facility_worksheet:{},
       updated_by:staffName||"",
@@ -9091,6 +9336,10 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
                 <th className="px-3 py-2 text-left">Infrastructure ($/hr)</th>
                 <th className="px-3 py-2 text-left">Capital in total cost</th>
                 <th className="px-3 py-2 text-left">Loaded staff costs</th>
+                <th className="px-3 py-2 text-left" title="A fee never rises more than this in one year">Fee cap (%/yr)</th>
+                <th className="px-3 py-2 text-left" title="A program that cannot reach its target floor within this many years at the cap goes to sunset review">Phase in (yrs)</th>
+                <th className="px-3 py-2 text-left" title="Points each staff member needs per year: 1 per new program that has run, 1 per earmarked program that grows by the threshold">Growth goal (pts)</th>
+                <th className="px-3 py-2 text-left" title="Enrollment growth over baseline that earns a point">Growth (%)</th>
                 <th className="px-3 py-2 text-left"></th>
               </tr>
             </thead>
@@ -9117,6 +9366,10 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
                       {row.use_staff_costs?"In use":"Off (default salary)"}
                     </label>
                   </td>
+                  <td className="px-3 py-2"><input type="number" step="1" min="0" value={row.fee_step_cap!==undefined&&row.fee_step_cap!==null&&row.fee_step_cap!==""?Math.round(parseFloat(row.fee_step_cap)*100):15} onChange={e=>updateRow(row.fiscal_year,"fee_step_cap",(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-16"}/></td>
+                  <td className="px-3 py-2"><input type="number" step="1" min="1" value={row.fee_phase_years??5} onChange={e=>updateRow(row.fiscal_year,"fee_phase_years",e.target.value)} className={inputCls+" w-16"}/></td>
+                  <td className="px-3 py-2"><input type="number" step="1" min="1" value={row.growth_goal_points??2} onChange={e=>updateRow(row.fiscal_year,"growth_goal_points",e.target.value)} className={inputCls+" w-16"}/></td>
+                  <td className="px-3 py-2"><input type="number" step="1" min="0" value={row.growth_goal_pct!==undefined&&row.growth_goal_pct!==null&&row.growth_goal_pct!==""?Math.round(parseFloat(row.growth_goal_pct)*100):20} onChange={e=>updateRow(row.fiscal_year,"growth_goal_pct",(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-16"}/></td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <button onClick={e=>{e.stopPropagation();saveRow(row);}} disabled={saving===row.fiscal_year}
