@@ -196,6 +196,10 @@ function getFyConfig(fy, mode="current") {
     // over its baseline.
     growthGoalPct:    (cfg.growth_goal_pct!==null&&cfg.growth_goal_pct!==undefined&&cfg.growth_goal_pct!=="") ? parseFloat(cfg.growth_goal_pct) : 0.20,
     growthGoalPoints: parseInt(cfg.growth_goal_points)>0 ? parseInt(cfg.growth_goal_points) : 2,
+    // Growth bar scales with last year's enrollment: a small class must add a head count
+    // (percent growth on a small base is noise), mid size programs need the steepest percent,
+    // large programs the high growth standard of 20%.
+    growthTiers: (t=>({smallMax:parseInt(t.smallMax)||20, smallAdd:parseInt(t.smallAdd)||10, midMax:parseInt(t.midMax)||75, midPct:parseFloat(t.midPct)||0.30, largePct:parseFloat(t.largePct)||0.20}))(cfg.growth_tiers&&typeof cfg.growth_tiers==="object"?cfg.growth_tiers:{}),
   };
   if (mode!=="proposed") return cur;
   const num = v => (v===null||v===undefined||v==="") ? null : parseFloat(v);
@@ -209,6 +213,11 @@ function getFyConfig(fy, mode="current") {
     proposed:true,
   };
 }
+// Growth target for an earmarked program, by last year's size (see growthTiers in getFyConfig)
+function growthTarget(baseline, cfg){ const b=parseInt(baseline)||0; if(b<=0) return 0; const t=cfg.growthTiers; if(b<t.smallMax) return b+t.smallAdd; if(b<=t.midMax) return Math.ceil(b*(1+t.midPct)); return Math.ceil(b*(1+t.largePct)); }
+// The rule for a given size, in words
+function growthRuleText(baseline, cfg){ const b=parseInt(baseline)||0; const t=cfg.growthTiers; if(b<t.smallMax) return `add at least ${t.smallAdd} people (under ${t.smallMax} last year)`; if(b<=t.midMax) return `${Math.round(t.midPct*100)}% or more (${t.smallMax} to ${t.midMax} last year)`; return `${Math.round(t.largePct*100)}% or more (over ${t.midMax} last year)`; }
+function growthBarSummary(cfg){ const t=cfg.growthTiers; return `under ${t.smallMax}: add ${t.smallAdd} or more; ${t.smallMax} to ${t.midMax}: +${Math.round(t.midPct*100)}%; over ${t.midMax}: +${Math.round(t.largePct*100)}%`; }
 // Loaded cost (salary + benefits) per FT staff member — populated from staff_costs on load.
 // When a program's staff member has a record here, it replaces the district default salary.
 let _staffCosts = {};
@@ -3670,15 +3679,16 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                   const priorEnr=priorRec?(withUmbrellaActuals(priorRec).act_enrollment||0):0;
                   const baseline=parseInt(p.goal_baseline)||0;
                   const curEnr=withUmbrellaActuals(p).act_enrollment||0;
-                  const targetEnr=baseline>0?Math.ceil(baseline*(1+gcfg.growthGoalPct)):0;
+                  const targetEnr=growthTarget(baseline,gcfg);
                   const growthPct=baseline>0&&curEnr>0?(curEnr/baseline-1):null;
+                  const growthMet=baseline>0&&curEnr>=targetEnr;
                   return (
                     <div className="rounded border p-3" style={{borderColor:p.goal_type?"rgba(132,189,0,0.5)":"#E2E8F0",background:p.goal_type?"#F7FBEE":"#fff"}}>
                       <label className="flex items-start gap-3 cursor-pointer">
                         <input type="checkbox" checked={!!p.goal_type} onChange={e=>{ if(e.target.checked){ setField("goal_type")(priorRec?"growth":"new"); if(priorRec&&!(parseInt(p.goal_baseline)>0)) setField("goal_baseline")(priorEnr||""); } else { setField("goal_type")(null); } }} className="mt-0.5 shrink-0"/>
                         <div>
                           <div className="text-sm font-semibold text-slate-800">Counts toward my growth goal for FY {p.year}</div>
-                          <div className="text-xs text-slate-600 mt-0.5">Each year every program staff member is expected to do at least {gcfg.growthGoalPoints} of these: launch a new program that runs, or grow one of your current programs by {Math.round(gcfg.growthGoalPct*100)}% or more over last year.  Any mix of the two works.  Tick this on the programs that are part of it.</div>
+                          <div className="text-xs text-slate-600 mt-0.5">Each year every program staff member is expected to do at least {gcfg.growthGoalPoints} of these: launch a new program that runs, or grow one of your current programs past its growth bar ({growthBarSummary(gcfg)}).  Any mix of the two works.  Tick this on the programs that are part of it.</div>
                         </div>
                       </label>
                       {p.goal_type&&(
@@ -3701,9 +3711,9 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                               <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Where it stands</label>
                               <div className="mt-1 rounded px-3 py-2 text-sm" style={{background:"#fff",border:"1px solid #E2E8F0"}}>
                                 {baseline>0?<>
-                                  <div>Target: <b>{targetEnr}</b> (+{Math.round(gcfg.growthGoalPct*100)}%)</div>
-                                  <div>Now: <b>{curEnr||0}</b>{growthPct!=null&&<span style={{color:growthPct>=gcfg.growthGoalPct?"#4A6B00":"#8A5E00"}}> ({growthPct>=0?"+":""}{Math.round(growthPct*100)}%)</span>}</div>
-                                  <div className="text-xs mt-0.5" style={{color:growthPct!=null&&growthPct>=gcfg.growthGoalPct?"#4A6B00":"#8A7A6A"}}>{growthPct!=null&&growthPct>=gcfg.growthGoalPct?"✓ Met.  This one counts.":curEnr>0?`${Math.max(0,targetEnr-curEnr)} more to reach it.`:"Updates from actual enrollment."}</div>
+                                  <div>Target: <b>{targetEnr}</b> (+{targetEnr-baseline}: {growthRuleText(baseline,gcfg)})</div>
+                                  <div>Now: <b>{curEnr||0}</b>{growthPct!=null&&<span style={{color:growthMet?"#4A6B00":"#8A5E00"}}> ({growthPct>=0?"+":""}{Math.round(growthPct*100)}%, {curEnr-baseline>=0?"+":""}{curEnr-baseline})</span>}</div>
+                                  <div className="text-xs mt-0.5" style={{color:growthMet?"#4A6B00":"#8A7A6A"}}>{growthMet?"✓ Met.  This one counts.":curEnr>0?`${Math.max(0,targetEnr-curEnr)} more to reach it.`:"Updates from actual enrollment."}</div>
                                 </>:<span className="text-slate-500 text-xs">Enter the baseline first.</span>}
                               </div>
                             </div>
@@ -4533,7 +4543,7 @@ const ADMIN_CUR = (()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG
 const ADMIN_FYS = (()=>{const cur=parseInt(ADMIN_CUR.slice(0,4));const out=[];for(let y=2021;y<=cur+2;y++) out.push(`${y}-${y+1}`);return out;})();
 
 // ─── Program Review Checklist ─────────────────────────────────────────────────
-function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targetProgram=null,onOpenProgram=null}){
+function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targetProgram=null,onOpenProgram=null,listRequest=0}){
   const [reviews,setReviews]=useState([]);
   const [loading,setLoading]=useState(true);
   const [view,setView]=useState("list");
@@ -4779,6 +4789,11 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
     setFyFilter("all");setDecFilter("all");
     setView("list");setDetailRow(null);
   },[targetProgram]);
+  // Clicking the Program Review tab itself always lands on the full list
+  useEffect(()=>{
+    if(!listRequest) return;
+    setView("list"); setEditRow(null); setDetailRow(null); setSearch(""); setMatchedProgram(null);
+  },[listRequest]);
 
   // Start a new review pre-filled for a specific program record
   function startNewFor(p){
@@ -5008,9 +5023,12 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
     // Staff only see reviews where they are the supervisor (case-insensitive)
     // Always show the just-saved review regardless of name match
     if(!isManager && staffName && r.id!==savedId) {
-      const sup=(r.supervisor||"").toLowerCase().trim();
+      // Staff see reviews they wrote and reviews of programs they run (primary or co staff)
       const me=staffName.toLowerCase().trim();
-      if(sup!==me) return false;
+      const sup=(r.supervisor||"").toLowerCase().trim();
+      const pn=(r.program_name||"").toLowerCase().trim();
+      const runsIt=programs.some(p=>(p.name||"").toLowerCase().trim()===pn&&((p.staff_name||"").toLowerCase().trim()===me||(p.co_staff_name||"").toLowerCase().trim()===me));
+      if(sup!==me&&!runsIt) return false;
     }
     if(fyFilter!=="all"&&r.fy!==fyFilter) return false;
     if(decFilter!=="all"&&r.decision!==decFilter) return false;
@@ -7330,9 +7348,10 @@ function growthRowsFor(programs, fy){
     const cur=parseInt(pa.act_enrollment)||0;
     const baseline=parseInt(p.goal_baseline)||0;
     const growth=p.goal_type==="growth"&&baseline>0&&cur>0?cur/baseline-1:null;
-    const met=p.goal_type==="new"?cur>0:(growth!=null&&growth>=cfg.growthGoalPct);
+    const target=p.goal_type==="growth"&&baseline>0?growthTarget(baseline,cfg):null;
+    const met=p.goal_type==="new"?cur>0:(target!=null&&cur>0&&cur>=target);
     const status=p.goal_type==="new"?(cur>0?"Ran":"Not run yet"):(baseline<=0?"No baseline":cur<=0?"No actuals yet":met?"Met":"Short");
-    const item={p,cur,baseline,growth,met,status,target:baseline>0?Math.ceil(baseline*(1+cfg.growthGoalPct)):null};
+    const item={p,cur,baseline,growth,met,status,target};
     const key=(p.staff_name||"Unassigned").trim();
     (byStaff[key]=byStaff[key]||{staff:key,items:[],points:0,newN:0,growthN:0}).items.push(item);
     if(met) byStaff[key].points+=1;
@@ -7367,7 +7386,7 @@ function GrowthGoalsTab({programs, onOpenProgram}){
           <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager view · FY {fy}</div>
           <div className="text-lg font-black">Growth Goals</div>
           <div className="text-xs mt-1 max-w-2xl" style={{color:"rgba(255,255,255,0.75)"}}>
-            Every program staff member is expected to do at least {cfg.growthGoalPoints} of these a year, in any mix: launch a new program that runs, or grow a current program by {Math.round(cfg.growthGoalPct*100)}% or more over last year's enrollment.  Staff earmark the programs on the program record (Info tab).  Everything here comes from the program actuals, so it updates as actuals are entered.  Tracking starts with FY {GOAL_START}.
+            Every program staff member is expected to do at least {cfg.growthGoalPoints} of these a year, in any mix: launch a new program that runs, or grow a current program past its growth bar.  The bar depends on last year's size: {growthBarSummary(cfg)}.  Staff earmark the programs on the program record (Info tab).  Everything here comes from the program actuals, so it updates as actuals are entered.  Tracking starts with FY {GOAL_START}.
           </div>
         </div>
         <div className="flex flex-col gap-1.5 shrink-0">
@@ -7382,7 +7401,7 @@ function GrowthGoalsTab({programs, onOpenProgram}){
           {label:"Staff with earmarks",value:`${rows.length} of ${allStaff.length}`,color:"#00A9CE"},
           {label:"Requirement met",value:`${metN} of ${allStaff.length}`,color:metN===allStaff.length&&allStaff.length>0?"#4A6B00":"#E35205",sub:`${cfg.growthGoalPoints} needed each`},
           {label:"New programs",value:String(rows.reduce((a,r)=>a+r.newN,0)),color:"#5C462B",sub:`${rows.reduce((a,r)=>a+r.items.filter(i=>i.p.goal_type==="new"&&i.met).length,0)} have run`},
-          {label:"Growth programs",value:String(rows.reduce((a,r)=>a+r.growthN,0)),color:"#5C462B",sub:`${rows.reduce((a,r)=>a+r.items.filter(i=>i.p.goal_type==="growth"&&i.met).length,0)} at +${Math.round(cfg.growthGoalPct*100)}% or better`},
+          {label:"Growth programs",value:String(rows.reduce((a,r)=>a+r.growthN,0)),color:"#5C462B",sub:`${rows.reduce((a,r)=>a+r.items.filter(i=>i.p.goal_type==="growth"&&i.met).length,0)} at target or better`},
         ].map(s=>(
           <div key={s.label} className="rounded p-3 text-center" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
             <div className="text-xs uppercase font-bold tracking-wide mb-0.5" style={{color:"#5C462B"}}>{s.label}</div>
@@ -7417,7 +7436,7 @@ function GrowthGoalsTab({programs, onOpenProgram}){
                       <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace"}}>{it.p.goal_type==="growth"?(it.baseline||"—"):"—"}</td>
                       <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace"}}>{it.target??"—"}</td>
                       <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace",fontWeight:700}}>{it.cur||"—"}</td>
-                      <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace",fontWeight:700,color:it.growth==null?"#A09080":it.growth>=cfg.growthGoalPct?"#4A6B00":it.growth>=0?"#8A5E00":"#E35205"}}>{it.growth!=null?(it.growth>=0?"+":"")+Math.round(it.growth*100)+"%":"—"}</td>
+                      <td style={{padding:"8px",textAlign:"right",fontFamily:"monospace",fontWeight:700,color:it.growth==null?"#A09080":it.met?"#4A6B00":it.growth>=0?"#8A5E00":"#E35205"}}>{it.growth!=null?(it.growth>=0?"+":"")+Math.round(it.growth*100)+"% ("+(it.cur-it.baseline>=0?"+":"")+(it.cur-it.baseline)+")":"—"}</td>
                       <td style={{padding:"8px"}}>{pill(it.met,it.status,!it.met&&(it.status==="Short"))}</td>
                       <td style={{padding:"8px",color:"#5C462B"}}>{it.p.goal_note||""}</td>
                     </tr>
@@ -7447,7 +7466,7 @@ function GrowthGoalsTab({programs, onOpenProgram}){
           </table>
         </div>
       )}
-      <div className="text-xs" style={{color:"#A09080"}}>Rules: a new program counts the year it first runs with actual enrollment above zero.  A growth program counts when actual enrollment reaches baseline × (1 + {Math.round(cfg.growthGoalPct*100)}%).  The baseline is last year's actual enrollment for the same program; staff can type it if there is no record for last year.  How many are needed and the growth percent are set per fiscal year in Formula Config.</div>
+      <div className="text-xs" style={{color:"#A09080"}}>Rules: a new program counts the year it first runs with actual enrollment above zero.  A growth program counts when actual enrollment reaches its bar ({growthBarSummary(cfg)}), so a class of 10 needs {growthTarget(10,cfg)}, a program of 40 needs {growthTarget(40,cfg)}, and a program of 120 needs {growthTarget(120,cfg)}.  The baseline is last year's actual enrollment for the same program; staff can type it if there is no record for last year.  How many are needed and the growth percent are set per fiscal year in Formula Config.</div>
     </div>
   );
 }
@@ -9169,7 +9188,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
 
   function addYear(fy){
     if(!fy||rows.find(r=>r.fiscal_year===fy)) return;
-    setRows(prev=>[{fiscal_year:fy,ft_salary:97700,facility_rate:3,admin_overhead:0.1,capital_rate_per_hr:0,capital_in_total:false,use_staff_costs:false,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null,proposed_use_staff_costs:true,fee_phase_years:5,fee_step_cap:0.15,growth_goal_pct:0.20,growth_goal_points:2,overhead_worksheet:[],facility_worksheet:{},updated_by:"",_isNew:true},...prev]);
+    setRows(prev=>[{fiscal_year:fy,ft_salary:97700,facility_rate:3,admin_overhead:0.1,capital_rate_per_hr:0,capital_in_total:false,use_staff_costs:false,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null,proposed_use_staff_costs:true,fee_phase_years:5,fee_step_cap:0.15,growth_goal_pct:0.20,growth_goal_points:2,growth_tiers:{smallMax:20,smallAdd:10,midMax:75,midPct:0.30,largePct:0.20},overhead_worksheet:[],facility_worksheet:{},updated_by:"",_isNew:true},...prev]);
     setFySel(fy);
   }
   function cancelRow(fy){setRows(prev=>prev.filter(r=>r.fiscal_year!==fy));}
@@ -9195,6 +9214,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
       fee_step_cap:merged.fee_step_cap===""||merged.fee_step_cap==null?0.15:parseFloat(merged.fee_step_cap),
       growth_goal_pct:merged.growth_goal_pct===""||merged.growth_goal_pct==null?0.20:parseFloat(merged.growth_goal_pct),
       growth_goal_points:parseInt(merged.growth_goal_points)>0?parseInt(merged.growth_goal_points):2,
+      growth_tiers:(t=>({smallMax:parseInt(t.smallMax)||20,smallAdd:parseInt(t.smallAdd)||10,midMax:parseInt(t.midMax)||75,midPct:parseFloat(t.midPct)||0.30,largePct:parseFloat(t.largePct)||0.20}))(merged.growth_tiers&&typeof merged.growth_tiers==="object"?merged.growth_tiers:{}),
       overhead_worksheet:Array.isArray(merged.overhead_worksheet)?merged.overhead_worksheet:[],
       facility_worksheet:merged.facility_worksheet&&typeof merged.facility_worksheet==="object"?merged.facility_worksheet:{},
       updated_by:staffName||"",
@@ -9341,7 +9361,6 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
                 <th className="px-3 py-2 text-left" title="A fee never rises more than this in one year">Fee cap (%/yr)</th>
                 <th className="px-3 py-2 text-left" title="A program that cannot reach its target floor within this many years at the cap goes to sunset review">Phase in (yrs)</th>
                 <th className="px-3 py-2 text-left" title="How many a staff member needs each year, counting each new program that has run and each earmarked program that grows by the threshold">Growth goal (per yr)</th>
-                <th className="px-3 py-2 text-left" title="Enrollment growth over baseline that earns a point">Growth (%)</th>
                 <th className="px-3 py-2 text-left"></th>
               </tr>
             </thead>
@@ -9371,7 +9390,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
                   <td className="px-3 py-2"><input type="number" step="1" min="0" value={row.fee_step_cap!==undefined&&row.fee_step_cap!==null&&row.fee_step_cap!==""?Math.round(parseFloat(row.fee_step_cap)*100):15} onChange={e=>updateRow(row.fiscal_year,"fee_step_cap",(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-16"}/></td>
                   <td className="px-3 py-2"><input type="number" step="1" min="1" value={row.fee_phase_years??5} onChange={e=>updateRow(row.fiscal_year,"fee_phase_years",e.target.value)} className={inputCls+" w-16"}/></td>
                   <td className="px-3 py-2"><input type="number" step="1" min="1" value={row.growth_goal_points??2} onChange={e=>updateRow(row.fiscal_year,"growth_goal_points",e.target.value)} className={inputCls+" w-16"}/></td>
-                  <td className="px-3 py-2"><input type="number" step="1" min="0" value={row.growth_goal_pct!==undefined&&row.growth_goal_pct!==null&&row.growth_goal_pct!==""?Math.round(parseFloat(row.growth_goal_pct)*100):20} onChange={e=>updateRow(row.fiscal_year,"growth_goal_pct",(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-16"}/></td>
+
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <button onClick={e=>{e.stopPropagation();saveRow(row);}} disabled={saving===row.fiscal_year}
@@ -9388,6 +9407,22 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
           </table>
           {rows.length===0&&<div className="py-8 text-center text-sm text-slate-400">No fiscal years configured yet.  Add one above.</div>}
         </div>
+        {fyRow&&(()=>{
+          const t={smallMax:20,smallAdd:10,midMax:75,midPct:0.30,largePct:0.20,...(fyRow.growth_tiers&&typeof fyRow.growth_tiers==="object"?fyRow.growth_tiers:{})};
+          const setT=(k,v)=>updateRow(fySel,"growth_tiers",{...t,[k]:v});
+          const num=(k,w="w-16",pct=false)=><input type="number" step="1" min="0" value={pct?Math.round((parseFloat(t[k])||0)*100):(t[k]??"")} onChange={e=>setT(k,pct?(parseFloat(e.target.value)||0)/100:(parseInt(e.target.value)||0))} className={inputCls+" "+w+" inline-block mx-1"}/>;
+          return (
+            <div className="mt-3 rounded border border-slate-200 p-3 text-xs text-slate-700" style={{background:"#FBFAF7"}}>
+              <div className="font-bold text-slate-800 mb-1">Growth bar for an earmarked program · FY {fySel}</div>
+              <div className="leading-7">
+                Last year under {num("smallMax")} enrolled: add at least {num("smallAdd")} people.&nbsp;
+                {t.smallMax} to {num("midMax")}: grow {num("midPct","w-16",true)}% or more.&nbsp;
+                Over {t.midMax}: grow {num("largePct","w-16",true)}% or more.
+              </div>
+              <div className="mt-1" style={{color:"#8A7A6A"}}>Percent growth on a small class is noise (two people on ten is 20%), so small classes owe a head count.  Mid size programs usually have room for another section, so they carry the steepest percent.  20% a year is the standard definition of high growth for any organization, and on a large program it is a lot of people.  Save the row above to keep changes.</div>
+            </div>
+          );
+        })()}
         <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>Click a year to work on it in steps 2 to 5.  Working on: <b>FY {fySel||"—"}</b></div>
       </Section>
 
@@ -10505,6 +10540,7 @@ function AppInner() {
   const [cameFromReview,setCameFromReview] = useState(false);  // program form opened from a review: show "Back to review" and return there after Save
   useEffect(()=>{ if(tab==="review") setReviewVisited(true); },[tab]);
   const openProgramFromReview = p=>{ setReviewTarget(null); setCameFromReview(true); setEditingProgram(p); setAddingProgram(false); setTab("programs"); };
+  const [reviewListRequest,setReviewListRequest]=useState(0);
   const backToReview = ()=>{ setEditingProgram(null); setAddingProgram(false); setCameFromReview(false); setTab("review"); };
   // Persisted Programs list filters — survive program open/close
   const currentFY = (()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
@@ -10747,7 +10783,7 @@ function AppInner() {
       <nav style={{backgroundColor:"#ffffff",borderBottom:"1px solid rgba(92,70,43,0.10)"}}>
         <div className="max-w-5xl mx-auto flex gap-0 px-4 overflow-x-auto">
           {tabs.map(t=>(
-            <button key={t.id} onClick={()=>{setTab(t.id);setEditingProgram(null);setAddingProgram(false);setReviewTarget(null);setCameFromReview(false);}}
+            <button key={t.id} onClick={()=>{setTab(t.id);setEditingProgram(null);setAddingProgram(false);setReviewTarget(null);setCameFromReview(false);if(t.id==="review") setReviewListRequest(k=>k+1);}}
               className="px-4 py-3 text-xs font-bold whitespace-nowrap transition"
               style={{
                 letterSpacing:"0.10em",
@@ -10814,7 +10850,7 @@ function AppInner() {
             {reviewVisited&&(
               <div style={tab==="review"?undefined:{display:"none"}}>
                 <ProgramReviewSection db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager}
-                  targetProgram={reviewTarget}
+                  targetProgram={reviewTarget} listRequest={reviewListRequest}
                   onOpenProgram={openProgramFromReview}/>
               </div>
             )}
