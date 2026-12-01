@@ -7289,42 +7289,61 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
 
   return (
     <div className="p-4 space-y-4">
-      <div className="rounded p-4 text-white flex items-start justify-between gap-4 flex-wrap" style={{background:"#5C462B"}}>
-        <div>
-          <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager Report · results FY {currentFY} → fees for FY {nxt}</div>
-          <div className="text-lg font-black">Master Fee Report</div>
-          <div className="text-xs mt-1 max-w-2xl" style={{color:"rgba(255,255,255,0.75)"}}>
-            Left half is what happened this year and what the formula suggests.  Right half is the decision for next year, saved on the program as you type: next fee (resident / out of district), contractual, and the comment that goes to the board.  Click a program name for the math.  ⚠ rows are built on incomplete data.
+      <div className="rounded p-4 text-white" style={{background:"#5C462B"}}>
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager report · FY {currentFY} results → FY {nxt} fees</div>
+            <div className="text-xl font-black">Master Fee Report</div>
+            <div className="text-xs mt-1 max-w-2xl" style={{color:"rgba(255,255,255,0.75)"}}>
+              This year's results and the formula's suggestion on the left; next year's decision on the right, saved as you type.  Click a program name for the math.
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <label className="text-xs font-bold flex items-center gap-2" style={{color:"rgba(255,255,255,0.85)"}}>Results FY
+              <select value={currentFY} onChange={e=>setFySel(e.target.value)} className="text-xs rounded px-2 py-1.5" style={{color:"#3d2b1a",background:"#fff",border:"none"}}>{fyOptions.map(o=><option key={o} value={o}>{o}</option>)}</select>
+            </label>
+            <button onClick={()=>setView(view==="summary"?"report":"summary")} className="text-xs font-bold px-3 py-2 rounded" style={{background:view==="summary"?"#fff":"rgba(255,255,255,0.15)",color:view==="summary"?"#5C462B":"#fff",border:"1px solid rgba(255,255,255,0.3)"}} title="A one page summary for the board: totals, the largest changes and the method">
+              {view==="summary"?"← Back to the report":"Board summary"}
+            </button>
+            {canApprove&&!locked&&(
+              <button onClick={()=>{ if(!confirmAdopt){ setConfirmAdopt(true); setTimeout(()=>setConfirmAdopt(false),6000); return; } setAdopted(true); }} className="text-xs font-bold px-3 py-2 rounded" style={{background:confirmAdopt?"#E35205":"#84BD00",color:"#fff",border:"none"}} title="Marks next year's fees as adopted by the board and locks every decision on this report.">
+                {confirmAdopt?`Click again: lock FY ${nxt}`:`Mark FY ${nxt} adopted`}
+              </button>
+            )}
           </div>
         </div>
-        <div className="flex flex-col gap-1.5 shrink-0">
-          <button onClick={exportBoard} className="text-xs font-bold px-3 py-2 rounded" style={{background:"#84BD00",color:"#fff",border:"none"}}>⬇ Board layout CSV (FY {nxt})</button>
-          <button onClick={exportAnalysis} className="text-xs font-bold px-3 py-2 rounded" style={{background:"rgba(255,255,255,0.15)",color:"#fff",border:"1px solid rgba(255,255,255,0.3)"}}>⬇ Full analysis CSV</button>
+        <div className="flex items-center gap-4 mt-3 pt-3 flex-wrap" style={{borderTop:"1px solid rgba(255,255,255,0.15)"}}>
+          <button onClick={exportBoard} className="text-xs font-bold" style={{background:"none",border:"none",color:"#fff",padding:0,cursor:"pointer",textDecoration:"underline"}}>⬇ Board layout CSV (FY {nxt})</button>
+          <button onClick={exportAnalysis} className="text-xs font-bold" style={{background:"none",border:"none",color:"rgba(255,255,255,0.8)",padding:0,cursor:"pointer",textDecoration:"underline"}}>⬇ Full analysis CSV</button>
+          {msg&&<span className="text-xs font-bold px-2 py-1 rounded ml-auto" style={{background:"#EEF5E0",color:"#4A6B00"}}>{msg}</span>}
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-8">
+      {locked&&(
+        <div className="rounded p-3 flex items-center gap-3 flex-wrap text-xs" style={{background:"#EEF5E0",border:"1px solid #C7DE9B",color:"#4A6B00"}}>
+          <span className="font-bold">🔒 FY {nxt} fees adopted by the board on {new Date(adopt.at).toLocaleDateString()}{adopt.by?` (recorded by ${adopt.by})`:""}.  Decisions are locked.</span>
+          {canApprove&&<button onClick={()=>setAdopted(false)} className="ml-auto text-xs font-bold px-2 py-1 rounded" style={{background:"#fff",color:"#8A5E00",border:"1px solid #F6D58A"}}>Unlock</button>}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {[
-          {label:"Programs",        value:String(rows.length),                 color:"#00A9CE"},
-          {label:"Revenue this FY", value:fmt$0(totalRevenue),                 color:"#00A9CE"},
-          {label:"Need increase",   value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:volumeN>0?`below floor · ${volumeN} are volume problems`:"below target floor"},
-          {label:"Sunset review",   value:String(sunsetN),                     color:sunsetN>0?"#B42318":"#4A6B00", sub:`target out of reach in ${policyFY.feePhaseYears} yrs at ${Math.round(policyFY.feeStepCap*100)}%/yr`},
-          {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:needReasonN>0?`${needReasonN} still need a reason`:"next FY fee entered"},
+          {label:"Programs",        value:String(rows.length),                 color:"#00A9CE", sub:`${fmt$0(totalRevenue)} revenue this FY`},
+          {label:"Below floor",     value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:[volumeN>0?`${volumeN} volume problems`:null, sunsetN>0?`${sunsetN} sunset review`:null].filter(Boolean).join(" · ")||"need an increase"},
+          {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:needReasonN>0?`${needReasonN} need a reason`:"next FY fee entered"},
           {label:"Approved",        value:`${approvedN} of ${decidedN}`,        color:decidedN>0&&approvedN===decidedN?"#4A6B00":"#5C462B", sub:locked?"adopted and locked":"of decided fees"},
-          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"this FY revenue scaled by the fee change"},
-          {label:"Check data",      value:String(needsCheck),                  color:needsCheck>0?"#8A5E00":"#4A6B00", sub:`${noData} with no actuals`},
+          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"if enrollment holds"},
         ].map(s=>(
-          <div key={s.label} className="rounded p-3 text-center" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
-            <div className="text-xs uppercase font-bold tracking-wide mb-0.5" style={{color:"#5C462B"}}>{s.label}</div>
-            <div className="text-base font-black" style={{color:s.color}}>{s.value}</div>
-            {s.sub&&<div className="text-xs" style={{color:"#A09080"}}>{s.sub}</div>}
+          <div key={s.label} className="rounded p-3" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
+            <div className="text-xs uppercase font-bold tracking-wide" style={{color:"#8A7A6A"}}>{s.label}</div>
+            <div className="text-2xl font-black leading-tight mt-1" style={{color:s.color}}>{s.value}</div>
+            {s.sub&&<div className="text-xs mt-0.5" style={{color:"#A09080"}}>{s.sub}</div>}
           </div>
         ))}
       </div>
 
       <div className="flex flex-wrap gap-3 items-center">
         {[
-          {label:"Results FY", val:currentFY,  set:setFySel,       opts:fyOptions},
           {label:"Area",       val:filterArea, set:setFilterArea,  opts:["All",...areas]},
           {label:"Category",   val:filterCat,  set:setFilterCat,   opts:["All",...cats]},
         ].map(f=>(
@@ -7360,26 +7379,12 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
           <button onClick={()=>{setFilterArea("All");setFilterCat("All");setFilterFlag("All");}} className="text-xs font-bold px-2 py-1 rounded" style={{background:"rgba(227,82,5,0.08)",color:"#E35205",border:"1px solid rgba(227,82,5,0.2)"}}>Clear</button>
         )}
         <div className="ml-auto flex items-center gap-2 flex-wrap">
-          {msg&&<span className="text-xs font-bold px-2 py-1 rounded" style={{background:"#EEF5E0",color:"#4A6B00"}}>{msg}</span>}
-          <button onClick={()=>setView(view==="summary"?"report":"summary")} className="text-xs font-bold px-2.5 py-1 rounded" style={{background:view==="summary"?"#5C462B":"#fff",color:view==="summary"?"#fff":"#5C462B",border:"1px solid rgba(92,70,43,0.35)"}} title="A one page summary for the board: totals, the largest changes and the method">
-            {view==="summary"?"← Back to the report":"Board summary"}
-          </button>
-          {canApprove&&!locked&&(
-            <button onClick={()=>{ if(!confirmAdopt){ setConfirmAdopt(true); setTimeout(()=>setConfirmAdopt(false),6000); return; } setAdopted(true); }} className="text-xs font-bold px-2.5 py-1 rounded" style={{background:confirmAdopt?"#E35205":"#fff",color:confirmAdopt?"#fff":"#4A6B00",border:"1px solid rgba(74,107,0,0.4)"}} title="Marks next year's fees as adopted by the board and locks every decision on this report.">
-              {confirmAdopt?`Click again: lock FY ${nxt} fees`:`Mark FY ${nxt} fees adopted`}
-            </button>
-          )}
+          <span className="text-xs" style={{color:"#A09080"}}>{needsCheck} need a data check</span>
           {!locked&&<button onClick={fillAllUndecided} className="text-xs font-bold px-2.5 py-1 rounded" style={{background:confirmFill?"#E35205":"#fff",color:confirmFill?"#fff":"#007A99",border:"1px solid rgba(0,169,206,0.4)"}} title="Fills next FY fee with the suggested fee for every undecided row in this view that has clean data.  You can still change any of them.">
             {confirmFill?"Click again to confirm":"Fill undecided with suggested"}
           </button>}
         </div>
       </div>
-      {locked&&(
-        <div className="rounded p-3 flex items-center gap-3 flex-wrap text-xs" style={{background:"#EEF5E0",border:"1px solid #C7DE9B",color:"#4A6B00"}}>
-          <span className="font-bold">🔒 FY {nxt} fees adopted by the board on {new Date(adopt.at).toLocaleDateString()}{adopt.by?` (recorded by ${adopt.by})`:""}.  Decisions are locked.</span>
-          {canApprove&&<button onClick={()=>setAdopted(false)} className="ml-auto text-xs font-bold px-2 py-1 rounded" style={{background:"#fff",color:"#8A5E00",border:"1px solid #F6D58A"}}>Unlock</button>}
-        </div>
-      )}
 
       <div className="flex flex-wrap gap-3 text-xs" style={{color:"#6B5744"}}>
         <span><span style={{color:"#E35205",fontWeight:700}}>●</span> Raise to floor</span>
@@ -7389,7 +7394,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
         <span><span style={{color:"#B42318",fontWeight:700}}>●</span> Sunset review</span>
         <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
         <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
-        <span className="ml-2" style={{color:"#A09080"}}>Increases are capped at {Math.round(policyFY.feeStepCap*100)}% a year and phased over up to {policyFY.feePhaseYears} years (set in Formula Config).  Boxes save as you leave them.  Click a program name for the math.</span>
+        <span className="ml-2" style={{color:"#A09080"}}>Cap {Math.round(policyFY.feeStepCap*100)}%/yr · phase in {policyFY.feePhaseYears} yrs · ${DISTRICT_CONFIG.feeStep} price points</span>
       </div>
 
       {view==="summary"&&(()=>{
@@ -7501,6 +7506,9 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                   <td style={{...cell,fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:crColor}}>
                     {hasActuals?fmtPct(crPct):noDataCell}
                     {row.propCR!=null&&<div style={{fontSize:"11px",fontWeight:600,color:"#8A5E00"}} title="Proposed method">{fmtPct(row.propCR)}</div>}
+                    {hasActuals&&<div style={{fontSize:"11px",fontWeight:600,fontFamily:DISTRICT_CONFIG.fontFamily,color:row.fillRate==null?"#C8B8A8":row.fillRate<DISTRICT_CONFIG.lowFillRate?"#8A5E00":row.fillRate>=DISTRICT_CONFIG.highFillRate?"#4A6B00":"#8A7A6A",whiteSpace:"nowrap"}} title="Enrollment ÷ capacity, and the waitlist">
+                      {row.fillRate!=null?`${Math.round(row.fillRate*100)}% full`:`${cr.enrollment} enrolled`}{row.waitlist>0?` · wait ${row.waitlist}`:""}{row.fillRate==null&&row.capacity===0?" · no capacity":""}
+                    </div>}
                   </td>
                   <td style={cell}>
                     <div style={{fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:accentColor,whiteSpace:"nowrap"}}>
@@ -7509,6 +7517,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                     </div>
                     {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600,whiteSpace:"normal",lineHeight:1.3}}>{sugWord}</div>}
                     {row.suggestedOOD!=null&&<div style={{fontSize:"11px",color:"#8A7A6A"}}>OOD {fmt$(row.suggestedOOD)}</div>}
+                    {!decided&&hasActuals&&target&&!target.expectSubsidy&&["volume","phased","beyond-cap","below-floor"].includes(sugReason)&&(()=>{const be=breakEvenEnrollment(currentFee>0?currentFee:revPerPart,target,cr);return be?<div style={{fontSize:"11px",color:"#8A7A6A",whiteSpace:"normal"}} title="Enrollment that reaches the floor at today's fee, holding cost where it is">Or {be} enrolled at today's fee{row.capacity>0?` (room for ${row.capacity})`:""}</div>:null;})()}
                     {demandWord&&<div style={{fontSize:"11px",color:"#007A99",whiteSpace:"normal",lineHeight:1.3}}>{demandWord}</div>}
                     {row.aboveMarket&&<div style={{fontSize:"11px",color:"#B42318",fontWeight:600,whiteSpace:"normal"}}>Above market: nearby districts charge about {fmt$(row.marketFee)}</div>}
                     {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
@@ -7522,11 +7531,12 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                 <tr style={{background:rowBg,borderBottom:isOpen?"none":"1px solid rgba(92,70,43,0.10)"}}>
                   <td colSpan={5} style={{padding:"0 8px 10px 8px",verticalAlign:"middle"}}>
                     <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                      {(()=>{const st=!decided?["To decide","#F3EFE8","#8A7A6A"]:row.needsReason?["Reason required","#FDECEA","#B42318"]:row.approved?["Approved","#EEF5E0","#4A6B00"]:["Proposed","#FFF4DC","#8A5E00"];return <span style={{fontSize:"11px",fontWeight:800,letterSpacing:"0.04em",textTransform:"uppercase",padding:"3px 8px",borderRadius:"999px",background:st[1],color:st[2]}}>{st[0]}</span>;})()}
                       {!locked&&suggestedFee!=null&&!decided&&<button onClick={()=>useSuggested(row)} style={{fontSize:"12px",fontWeight:700,color:"#fff",background:"#00A9CE",border:"none",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Use suggested {fmt$(suggestedFee)}</button>}
                       {!locked&&!decided&&(currentFee>0||revPerPart!=null)&&<button onClick={()=>holdCurrent(row)} style={{fontSize:"12px",fontWeight:700,color:"#4A6B00",background:"#fff",border:"1px solid rgba(74,107,0,0.4)",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Hold at this year's fee</button>}
-                      {decided&&!row.approved&&<span style={{fontSize:"12px",fontWeight:700,color:"#5C462B"}}>Proposed{row.proposedBy?` by ${row.proposedBy}`:""}{row.proposedAt?` · ${new Date(row.proposedAt).toLocaleDateString()}`:""}</span>}
-                      {row.approved&&<span style={{fontSize:"12px",fontWeight:700,color:"#4A6B00"}}>✓ Approved by {row.approvedBy}{row.approvedAt?` · ${new Date(row.approvedAt).toLocaleDateString()}`:""}</span>}
-                      {row.needsReason&&<span style={{fontSize:"11px",fontWeight:700,color:"#fff",background:"#E35205",borderRadius:"3px",padding:"2px 8px"}} title={`This fee is ${Math.round(row.departure*100)}% away from the suggestion.  Write the reason in the board comment.`}>Reason required</span>}
+                      {decided&&!row.approved&&row.proposedBy&&<span style={{fontSize:"11px",color:"#8A7A6A"}}>by {row.proposedBy}{row.proposedAt?` · ${new Date(row.proposedAt).toLocaleDateString()}`:""}</span>}
+                      {row.approved&&<span style={{fontSize:"11px",color:"#8A7A6A"}}>by {row.approvedBy}{row.approvedAt?` · ${new Date(row.approvedAt).toLocaleDateString()}`:""}</span>}
+                      {row.needsReason&&<span style={{fontSize:"11px",color:"#B42318"}} title={`This fee is ${Math.round(row.departure*100)}% away from the suggestion.`}>{Math.round(row.departure*100)}% from the suggestion: write the reason in the board comment</span>}
                       {canApprove&&!locked&&decided&&!row.approved&&!row.needsReason&&<button onClick={()=>approveRow(row,true)} style={{fontSize:"12px",fontWeight:700,color:"#fff",background:"#4A6B00",border:"none",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Approve</button>}
                       {canApprove&&!locked&&row.approved&&<button onClick={()=>approveRow(row,false)} style={{fontSize:"11px",color:"#8A7A6A",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}}>undo</button>}
                       <button onClick={()=>setExplainId(explainId===p.id?null:p.id)} style={{fontSize:"11px",color:"#007A99",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}} title="Two or three plain sentences a staff member can use with a participant or in the brochure">Explain</button>
