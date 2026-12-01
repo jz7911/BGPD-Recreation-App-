@@ -86,6 +86,14 @@ const DISTRICT_CONFIG = {
   adminOverheadRate: 0.10,            // 10% admin overhead on direct costs
   facilityCostPerHr: 3,              // internal facility charge per hour
 
+  // Pricing rules
+  feeStep:           5,               // resident fees end in 0 or 5 (registration software)
+  oodRatio:          1.25,            // out of district = resident × 1.25 ...
+  oodMaxPremium:     100,             // ... up to $100 more than resident
+  rentalOodRatio:    1.50,            // rentals: out of district = resident × 1.50, no cap
+  lowFillRate:       0.60,            // under this, a shortfall is a volume problem, not a price problem
+  highFillRate:      0.85,            // over this with a waitlist, demand supports the increase
+
   // Staff & access
   managerNames: [
     "admin","manager","joe zimmermann","erika strojinc","dan stanczak",
@@ -149,7 +157,7 @@ const DB_FIELDS = [
   "is_archived",
   "fee",
   "nps_promoters","nps_passives","nps_detractors","nps_total",
-  "fee_per_session","fee_ood","fee_next","fee_next_nonres","fee_contractual","fee_note",
+  "fee_per_session","fee_ood","fee_next","fee_next_nonres","fee_contractual","fee_note","fee_basis","market_fee","market_note",
   "pricing_decision","pricing_target_fee","pricing_rationale","pricing_notes","pricing_subsidy","pricing_subsidy_amount",
   "is_umbrella","budget_mode","sub_programs","clubhouse_alloc","clubhouse_alloc_act",
   "ant_clubhouse_fee","act_clubhouse_fee",
@@ -3936,7 +3944,10 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
             const breakEvenFee=enrollment>0&&breakEvenRev>0?breakEvenRev/enrollment:null;
             // Suggested fee — identical rule and numbers to the Manager Fee Report
             const feePolicy=(c=>({years:c.feePhaseYears,stepCap:c.feeStepCap}))(getFyConfig(p.year));
-            const sugCalc=enrollment>0&&basisCost>0?calcSuggestedFee(basisCRPct,feeTarget,basisCR,p.fee>0?p.fee:0,feePolicy):{fee:null,reason:"no-target"};
+            const pricingSrc=withUmbrellaActuals(p);
+            const pricingCap=parseInt(usingActuals?pricingSrc.act_capacity:pricingSrc.ant_capacity)||0;
+            const pricingFill=pricingCap>0&&enrollment>0?enrollment/pricingCap:null;
+            const sugCalc=enrollment>0&&basisCost>0?calcSuggestedFee(basisCRPct,feeTarget,basisCR,p.fee>0?p.fee:0,feePolicy,{fill:pricingFill,waitlist:parseInt(pricingSrc.waitlist)||0}):{fee:null,reason:"no-target"};
             const sugFee=sugCalc.fee;
             const feeGap=sugFee!=null&&currentFee!=null?sugFee-currentFee:null;
             const onTarget=svcTarget?(svcTarget.expectSubsidy?basisCRPct<=svcTarget.max+0.01:basisCRPct>=svcTarget.min):true;
@@ -4030,8 +4041,11 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                         <input type="number" value={p.fee||""} onChange={e=>setField("fee")(parseFloat(e.target.value)||0)}
                           className="w-28 rounded border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:border-blue-400 bg-white"
                           placeholder="0" min={0} style={{MozAppearance:"textfield"}}/>
-                        <span className="text-xs text-slate-700">per participant</span>
+                        <select value={p.fee_basis||"per participant"} onChange={e=>setField("fee_basis")(e.target.value)} className="text-xs rounded border border-slate-200 px-2 py-2 bg-white text-slate-700" title="What one fee buys">
+                          {FEE_BASES.map(b=><option key={b} value={b}>{b}</option>)}
+                        </select>
                       </div>
+                      {p.fee>0&&p.fee%(DISTRICT_CONFIG.feeStep||1)!==0&&<div className="text-xs" style={{color:"#8A5E00"}}>Resident fees end in 0 or 5 in the registration software; {dollar(toPricePoint(p.fee))} is the next price point.</div>}
                       {p.fee>0&&enrollment>0&&projCRID!=null&&(
                         <div className="text-xs text-slate-500">Projected CR at this fee: <span className="font-semibold text-slate-700">{pct(projCRID)}</span></div>
                       )}
@@ -4043,8 +4057,11 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                         <span className="text-slate-700">$</span>
                         <input type="number" value={p.fee_ood||""} onChange={e=>setField("fee_ood")(parseFloat(e.target.value)||null)}
                           className="w-28 rounded border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:border-blue-400 bg-white"
-                          placeholder="0" min={0} style={{MozAppearance:"textfield"}}/>
-                        <span className="text-xs text-slate-700">per participant</span>
+                          placeholder={p.fee>0?String(oodFeeFor(p.fee,p.area)):"0"} min={0} style={{MozAppearance:"textfield"}}/>
+                        <span className="text-xs text-slate-700">{p.fee_basis||"per participant"}</span>
+                        {p.fee>0&&(!(p.fee_ood>0)||p.fee_ood!==oodFeeFor(p.fee,p.area))&&(
+                          <button type="button" onClick={()=>setField("fee_ood")(oodFeeFor(p.fee,p.area))} className="text-xs font-bold px-2 py-1 rounded" style={{background:"#E6F6FB",color:"#007A99",border:"none",cursor:"pointer"}} title={p.area==="Rentals"?`Rentals: resident × ${DISTRICT_CONFIG.rentalOodRatio}`:`Resident × ${DISTRICT_CONFIG.oodRatio}, at most $${DISTRICT_CONFIG.oodMaxPremium} more`}>District rule: {dollar(oodFeeFor(p.fee,p.area))}</button>
+                        )}
                       </div>
                       {p.fee_ood>0&&enrollment>0&&projCROOD!=null&&(
                         <div className="text-xs text-slate-500">Projected CR at this fee: <span className="font-semibold text-slate-700">{pct(projCROOD)}</span></div>
@@ -6754,9 +6771,22 @@ function crGap(crPct, target) {
 //   Within target range → current fee + 3%, capped so CR doesn't exceed ceiling
 //   Above target ceiling → hold (no increase; already over-recovering)
 //   No target / no cost data → null (no suggestion)
+// Resident fees land on the district's price points (multiples of feeStep, rounded up)
+function toPricePoint(x){ const st=DISTRICT_CONFIG.feeStep||1; if(!(x>0)) return 0; return Math.ceil(x/st-1e-9)*st; }
+// Out of district fee from a resident fee: × ratio, capped premium; rentals × rental ratio, no cap
+function oodFeeFor(resFee, category){
+  if(!(resFee>0)) return null;
+  if(category==="Rentals") return Math.round(resFee*DISTRICT_CONFIG.rentalOodRatio);
+  return Math.round(Math.min(resFee*DISTRICT_CONFIG.oodRatio, resFee+DISTRICT_CONFIG.oodMaxPremium));
+}
+// Enrollment needed to reach the target floor at a given fee, holding total cost where it is
+function breakEvenEnrollment(fee, target, cr){ if(!(fee>0)||!target||!(cr.total>0)) return null; return Math.ceil(target.lo*cr.total/fee); }
+const FEE_BASES=["per participant","per class","per session","per team","per day","per hour","per season","per month"];
+
 // policy = {years, stepCap} from getFyConfig (feePhaseYears, feeStepCap).  Without it the
-// below floor case jumps straight to the floor fee, as before.
-function calcSuggestedFee(crPct, target, cr, currentFee, policy=null) {
+// below floor case jumps straight to the floor fee.  ctx = {fill, waitlist} lets the rule tell a
+// price problem from a volume problem.  Suggested resident fees land on price points.
+function calcSuggestedFee(crPct, target, cr, currentFee, policy=null, ctx={}) {
   if (!target || cr.total <= 0 || cr.enrollment <= 0) return {fee:null, reason:"no-target"};
   const enrollment = cr.enrollment;
   const totalCost  = cr.total;
@@ -6771,34 +6801,47 @@ function calcSuggestedFee(crPct, target, cr, currentFee, policy=null) {
   // exactly target × total cost ÷ enrollment, the per participant formula.
   const base = currentFee > 0 ? currentFee : (cr.revenue / enrollment);
   const feeAt = pct => (crPct > 0 && base > 0) ? base * pct / crPct : (pct * totalCost) / enrollment;
+  const fill = ctx && ctx.fill != null ? ctx.fill : null;
+  const waitlist = ctx && ctx.waitlist > 0 ? ctx.waitlist : 0;
+  const demand = fill != null && fill >= DISTRICT_CONFIG.highFillRate && waitlist > 0;
+  const step = DISTRICT_CONFIG.feeStep||1;
   if (crPct < target.lo) {
     // Below floor: the fee that reaches the floor
     const needed = feeAt(target.lo);
     const stepCap = policy && policy.stepCap > 0 ? policy.stepCap : null;
-    if (!stepCap || !(base > 0)) return {fee: Math.ceil(needed), reason:"below-floor", targetFee: Math.ceil(needed)};
+    const common = {targetFee: toPricePoint(needed), demand, fill};
+    // Volume problem: the room is mostly empty, so a big price move makes it worse.
+    // Take the inflation step, keep the floor fee in view, and fix enrollment first.
+    if (fill != null && fill < DISTRICT_CONFIG.lowFillRate && base > 0) {
+      let small = toPricePoint(base * 1.03);
+      if (!(small > base)) small = toPricePoint(base) + step;
+      return {fee: Math.min(small, toPricePoint(needed)), reason:"volume", ...common, stepCap: stepCap||0};
+    }
+    if (!stepCap || !(base > 0)) return {fee: toPricePoint(needed), reason:"below-floor", ...common};
     const oneStep = base * (1 + stepCap);
-    if (needed <= oneStep + 0.005) return {fee: Math.ceil(needed), reason:"below-floor", targetFee: Math.ceil(needed)};
+    if (needed <= oneStep + 0.005) return {fee: toPricePoint(needed), reason:"below-floor", ...common};
     // Too big for one year: move the fee by the annual cap and report how long the path is.
     // Cost keeps growing about 3% a year while the fee climbs, so the gap closes at the
     // cap rate net of that growth.
     const years = Math.ceil(Math.log(needed / base) / Math.log((1 + stepCap) / 1.03));
     const phaseYears = policy.years > 0 ? policy.years : 5;
     const reachable = years <= phaseYears;
-    return {fee: Math.ceil(oneStep), reason: reachable ? "phased" : "beyond-cap", targetFee: Math.ceil(needed), yearsToTarget: years, phaseYears, stepCap};
+    return {fee: toPricePoint(oneStep), reason: reachable ? "phased" : "beyond-cap", ...common, yearsToTarget: years, phaseYears, stepCap};
   }
   if (crPct > target.hi && target.hi > 0) {
     // Above ceiling: hold
-    return {fee: null, reason:"above-ceiling"};
+    return {fee: null, reason:"above-ceiling", demand, fill};
   }
-  // Within range (or subsidy target where hi===0): apply 3% increase
-  // But cap so we don't push CR past the ceiling
-  const increased = base * 1.03;
+  // Within range: 3% inflation increase on price points, never past the ceiling
+  const increased = toPricePoint(base * 1.03);
   if (target.hi > 0) {
-    const capped = Math.min(increased, feeAt(target.hi));
-    return {fee: Math.ceil(capped), reason:"in-range"};
+    const ceilingFee = feeAt(target.hi);
+    if (increased > ceilingFee + 0.005) return {fee: null, reason:"in-range-hold", demand, fill, ceilingFee};
+    if (!(increased > base)) return {fee: null, reason:"in-range-hold", demand, fill};
+    return {fee: increased, reason:"in-range", demand, fill};
   }
   // Subsidy programs (hi===0): 3% on the fee if it has one, else no suggestion
-  if (currentFee > 0) return {fee: Math.ceil(increased), reason:"in-range"};
+  if (currentFee > 0 && increased > base) return {fee: increased, reason:"in-range", demand, fill};
   return {fee: null, reason:"no-target"};
 }
 
@@ -6862,9 +6905,11 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
   let feeStory;
   if (sugReason==="subsidy") feeStory = <>This category ({target?.label}) is meant to be subsidized by tax dollars.  The app never suggests a fee increase for it.  If you want it to recover more, that is a board level policy change, not a pricing fix.</>;
   else if (sugReason==="no-target") feeStory = <>No service category target, or no cost or enrollment data, so there is nothing to compare the fee against.</>;
-  else if (sugReason==="below-floor") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{feeFormula(target.lo)} = <b>{$$(floorFee)}</b></span>{scaled?" (today's fee scaled by the gap in cost recovery, so it works for a per class, per week or per season fee)":" per participant"}{feeBase!=null&&<> ({(suggestedFee-feeBase)>=0?"+":""}{$$(suggestedFee-feeBase)} vs the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)})</>}.  This assumes enrollment stays at {cr.enrollment} and all revenue comes from fees.</>;
+  else if (sugReason==="below-floor") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{feeFormula(target.lo)} = <b>{$$(floorFee)}</b></span>{scaled?" (today's fee scaled by the gap in cost recovery, so it works for a per class, per week or per season fee)":" per participant"}{feeBase!=null&&<> ({(suggestedFee-feeBase)>=0?"+":""}{$$(suggestedFee-feeBase)} vs the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)})</>}.  This assumes enrollment stays at {cr.enrollment} and all revenue comes from fees.  Rounded up to the next ${DISTRICT_CONFIG.feeStep} price point.</>;
   else if (sugReason==="phased"||sugReason==="beyond-cap") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor.  The fee that reaches the floor is <span className="font-mono">{feeFormula(target.lo)} = <b>{$$(floorFee)}</b></span>, which is {(floorFee/feeBase-1)>=0?"+":""}{((floorFee/feeBase-1)*100).toFixed(0)}% over the {currentFee>0?"current fee":"current revenue per participant"} of {$$(feeBase)}.  Increases are capped at {Math.round((sug?.stepCap||cfg.feeStepCap)*100)}% a year, so this year's step is <span className="font-mono">{$$(feeBase)} × {(1+(sug?.stepCap||cfg.feeStepCap)).toFixed(2)} = <b>{$$(suggestedFee)}</b></span>.  At that pace, with cost growing 3% a year, the floor is about {sug?.yearsToTarget} years away{sugReason==="beyond-cap"?<>, longer than the {sug?.phaseYears} year phase in period.  <b style={{color:"#B42318"}}>Sunset review:</b> pricing alone will not close this gap.  Run the four test review and decide whether to redesign, find a partner, cut cost, or divest.  Keep the capped step in the meantime.</>:<>, inside the {sug?.phaseYears} year phase in period, so keep stepping each year and watch enrollment.</>}  This assumes enrollment stays at {cr.enrollment}.</>;
-  else if (sugReason==="in-range") feeStory = <>{pc(cr.crPct)} is inside the {target.label} band, so the app applies a 3% inflation increase: <span className="font-mono">{$$(feeBase)} × 1.03 = {$$(feeBase*1.03)}</span>{ceilFee!=null&&<>, capped at the fee that would hit the {pc(target.hi)} ceiling (<span className="font-mono">{feeFormula(target.hi)} = {$$(ceilFee)}</span>)</>}.  Result: <b>{$$(suggestedFee)}</b>.</>;
+  else if (sugReason==="volume") feeStory = <>{pc(cr.crPct)} is below the {pc(target.lo)} floor, but the program is only {Math.round((sug?.fill||0)*100)}% full.  Raising the price into an empty room makes it worse, so the suggestion is one small step to <b>{$$(suggestedFee)}</b> (about 3% on the price points) and the real work is enrollment.  The fee that would reach the floor at today's enrollment is {$$(floorFee)}; the better question is how many more participants it takes: see the floor needs figure once a fee is decided.</>;
+  else if (sugReason==="in-range-hold") feeStory = <>{pc(cr.crPct)} is inside the {target.label} band.  A 3% increase rounded to the next ${DISTRICT_CONFIG.feeStep} price point would push cost recovery past the {pc(target.hi)} ceiling, so hold this year and take the step next year when costs have caught up.</>;
+  else if (sugReason==="in-range") feeStory = <>{pc(cr.crPct)} is inside the {target.label} band, so the app applies a 3% inflation increase: <span className="font-mono">{$$(feeBase)} × 1.03 = {$$(feeBase*1.03)}</span>{ceilFee!=null&&<>, capped at the fee that would hit the {pc(target.hi)} ceiling (<span className="font-mono">{feeFormula(target.hi)} = {$$(ceilFee)}</span>)</>}.  Rounded up to the next ${DISTRICT_CONFIG.feeStep} price point: <b>{$$(suggestedFee)}</b>.</>;
   else if (sugReason==="above-ceiling") feeStory = <>{pc(cr.crPct)} is above the {pc(target.hi)} ceiling.  The program is already over recovering, so the app says hold.  Consider whether the extra margin is intentional or whether the fee could come down to grow enrollment.</>;
   else feeStory = <>No actuals yet.  Enter actual revenue, enrollment and costs on the program's Actuals tab.</>;
 
@@ -6993,8 +7038,16 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     const currentFee = parseFloat(p.fee)||0;
     const currentOOD = parseFloat(p.fee_ood)||0;
     const fyc        = getFyConfig(p.year);
-    const sug        = hasActuals ? calcSuggestedFee(crPct, target, cr, currentFee, {years:fyc.feePhaseYears, stepCap:fyc.feeStepCap}) : {fee:null, reason:"no-data"};
+    const pa         = withUmbrellaActuals(p);
+    const capacity   = parseInt(pa.act_capacity)||0;
+    const fillRate   = capacity>0&&cr.enrollment>0 ? cr.enrollment/capacity : null;
+    const waitlist   = parseInt(pa.waitlist)||0;
+    const sug        = hasActuals ? calcSuggestedFee(crPct, target, cr, currentFee, {years:fyc.feePhaseYears, stepCap:fyc.feeStepCap}, {fill:fillRate, waitlist}) : {fee:null, reason:"no-data"};
     const suggestedFee=sug.fee, sugReason=sug.reason;
+    const suggestedOOD= suggestedFee!=null ? oodFeeFor(suggestedFee, p.area) : null;
+    const marketFee  = parseFloat(p.market_fee)||0;
+    const aboveMarket= marketFee>0&&suggestedFee!=null&&suggestedFee>marketFee*1.10;
+    const feeBasis   = p.fee_basis||"per participant";
     const feeBase    = currentFee>0 ? currentFee : revPerPart;
     const dollarChange = (suggestedFee!=null && feeBase!=null && feeBase>0) ? suggestedFee - feeBase : null;
     const flags      = hasActuals ? feeRowFlags(p, cr, revPerPart, currentFee) : [];
@@ -7008,8 +7061,9 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     // entered fee the base is revenue per participant and it equals next × enrollment.
     const newRevenue = decided && feeBase!=null && feeBase>0 ? (cr.revenue>0 ? cr.revenue*(feeNext/feeBase) : feeNext*cr.enrollment) : null;
     const impact     = newRevenue!=null ? newRevenue-cr.revenue : null;
-    const nextCR     = newRevenue!=null && hasActuals && cr.total>0 ? newRevenue/(cr.total*1.03) : null;  // next year cost +3%
-    return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, sugReason, sug, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, contractual:!!p.fee_contractual, note:p.fee_note||""};
+    const nextCR     = newRevenue!=null && hasActuals && cr.total>0 ? newRevenue/(cr.total*1.03) : null;
+    const breakEven  = decided && hasActuals ? breakEvenEnrollment(feeNext, target, cr) : null;  // next year cost +3%
+    return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, suggestedOOD, sugReason, sug, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, breakEven, capacity, fillRate, waitlist, marketFee, aboveMarket, feeBasis, contractual:!!p.fee_contractual, note:p.fee_note||""};
   }),[activeProgs, ov]);
 
   const rows = useMemo(()=>{
@@ -7020,7 +7074,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
     else if (filterFlag==="clean")      list = list.filter(r=>r.hasActuals&&r.warnCount===0);
     else if (filterFlag==="undecided")  list = list.filter(r=>!r.decided);
     else if (filterFlag==="decided")    list = list.filter(r=>r.decided);
-    else if (filterFlag==="raise")      list = list.filter(r=>["below-floor","phased","beyond-cap"].includes(r.sugReason));
+    else if (filterFlag==="raise")      list = list.filter(r=>["below-floor","phased","beyond-cap","volume"].includes(r.sugReason));
+    else if (filterFlag==="volume")     list = list.filter(r=>r.sugReason==="volume");
     else if (filterFlag==="sunset")     list = list.filter(r=>r.sugReason==="beyond-cap");
     const sorted=[...list].sort((a,b)=>{
       let va=0,vb=0;
@@ -7043,7 +7098,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   function toggleSort(col){ if(sortCol===col) setSortDir(d=>d==="asc"?"desc":"asc"); else {setSortCol(col); setSortDir("asc");} }
 
   const compareOn     = rows.some(r=>r.propCR!=null);
-  const belowFloor    = rows.filter(r=>["below-floor","phased","beyond-cap"].includes(r.sugReason)).length;
+  const belowFloor    = rows.filter(r=>["below-floor","phased","beyond-cap","volume"].includes(r.sugReason)).length;
+  const volumeN       = rows.filter(r=>r.sugReason==="volume").length;
   const sunsetN       = rows.filter(r=>r.sugReason==="beyond-cap").length;
   const policyFY      = getFyConfig(currentFY);
   const noData        = rows.filter(r=>r.sugReason==="no-data").length;
@@ -7058,6 +7114,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   const reasonText = r =>
     r==="below-floor"   ? "Raise to target floor" :
     r==="phased"        ? "Step toward target floor (annual cap)" :
+    r==="volume"        ? "Volume problem: inflation step only, fix enrollment" :
+    r==="in-range-hold" ? "Hold (3% step would pass the ceiling)" :
     r==="beyond-cap"    ? "Annual cap step; target out of reach, sunset review" :
     r==="in-range"      ? "3% inflation increase" :
     r==="above-ceiling" ? "Hold (above ceiling)" :
@@ -7068,9 +7126,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   function useSuggested(r){
     if(r.suggestedFee==null) return;
     const next=Math.round(r.suggestedFee);
-    const patch={fee_next:next};
-    if(r.currentOOD>0&&r.currentFee>0) patch.fee_next_nonres=Math.round(next*(r.currentOOD/r.currentFee));
-    if(!r.note) patch.fee_note=r.sugReason==="phased"?`Year 1 of ${r.sug.yearsToTarget} toward $${r.sug.targetFee} (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:r.sugReason==="beyond-cap"?`Capped increase; target $${r.sug.targetFee} not reachable in ${r.sug.phaseYears} years, sunset review (CR ${fmtPct(r.crPct)})`:reasonText(r.sugReason)+(r.sugReason==="below-floor"?` (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:"");
+    const patch={fee_next:next, fee_next_nonres:oodFeeFor(next, r.p.area)};
+    if(!r.note) patch.fee_note=r.sugReason==="volume"?`Fill ${Math.round((r.fillRate||0)*100)}%: inflation step only, enrollment first (floor fee $${r.sug.targetFee}, CR ${fmtPct(r.crPct)})`:r.sugReason==="phased"?`Year 1 of ${r.sug.yearsToTarget} toward $${r.sug.targetFee} (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:r.sugReason==="beyond-cap"?`Capped increase; target $${r.sug.targetFee} not reachable in ${r.sug.phaseYears} years, sunset review (CR ${fmtPct(r.crPct)})`:reasonText(r.sugReason)+(r.sugReason==="below-floor"?` (CR ${fmtPct(r.crPct)} vs ${r.target?.label||""})`:"");
     savePatch(r.p.id,patch);
   }
   async function fillAllUndecided(){
@@ -7082,7 +7139,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   }
   async function holdCurrent(r){
     const patch={fee_next:r.currentFee>0?r.currentFee:(r.revPerPart!=null?Math.round(r.revPerPart):null)};
-    if(r.currentOOD>0) patch.fee_next_nonres=r.currentOOD;
+    patch.fee_next_nonres=r.currentOOD>0?r.currentOOD:oodFeeFor(patch.fee_next,r.p.area);
     if(!r.note) patch.fee_note="Hold";
     if(patch.fee_next!=null) savePatch(r.p.id,patch);
   }
@@ -7094,14 +7151,16 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
   const esc = v=>{const s=String(v??"");return s.includes(",")||s.includes('"')||s.includes("\n")?`"${s.replace(/"/g,'""')}"`:`${s}`;};
   function download(name,lines){ const blob=new Blob([lines.join("\n")],{type:"text/csv"}); const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=name; a.click(); URL.revokeObjectURL(url); }
   function exportAnalysis(){
-    const headers=["Program","Area","Staff","Service Category",`Fee FY ${currentFY} (R)`,`Fee FY ${currentFY} (OOD)`,"Rev/Participant","Enrollment","Revenue","Total Cost","CR%","Target CR","Suggested Fee","$ Change","Reason","Fee at target floor","Years to target",`Fee FY ${nxt} (R)`,`Fee FY ${nxt} (OOD)`,"Contractual","Comment","Revenue impact","Data Flags"];
+    const headers=["Program","Area","Staff","Service Category",`Fee FY ${currentFY} (R)`,`Fee FY ${currentFY} (OOD)`,"Rev/Participant","Enrollment","Revenue","Total Cost","CR%","Fill %","Waitlist","Target CR","Suggested Fee","Suggested OOD","Fee basis","Market fee","$ Change","Reason","Fee at target floor","Years to target","Floor needs (enrollment)",`Fee FY ${nxt} (R)`,`Fee FY ${nxt} (OOD)`,"Contractual","Comment","Revenue impact","Data Flags"];
     const dataRows=rows.map(r=>[r.p.name||"",r.p.area||"",r.p.staff_name||"",r.p.service_category||"",
       r.currentFee>0?r.currentFee.toFixed(2):"", r.currentOOD>0?r.currentOOD.toFixed(2):"",
       r.revPerPart!=null?r.revPerPart.toFixed(2):"", r.cr.enrollment||0, Math.round(r.cr.revenue||0), Math.round(r.cr.total||0),
-      r.hasActuals?(r.crPct*100).toFixed(1)+"%":"", r.target?r.target.label:"",
-      r.suggestedFee!=null?r.suggestedFee.toFixed(2):(r.sugReason==="above-ceiling"?"hold":""),
+      r.hasActuals?(r.crPct*100).toFixed(1)+"%":"", r.fillRate!=null?Math.round(r.fillRate*100)+"%":"", r.waitlist||"", r.target?r.target.label:"",
+      r.suggestedFee!=null?r.suggestedFee.toFixed(2):(r.sugReason==="above-ceiling"||r.sugReason==="in-range-hold"?"hold":""),
+      r.suggestedOOD!=null?r.suggestedOOD.toFixed(2):"", r.feeBasis||"", r.marketFee>0?r.marketFee.toFixed(2):"",
       r.dollarChange!=null?(r.dollarChange>=0?"+":"")+r.dollarChange.toFixed(2):"", reasonText(r.sugReason),
       r.sug&&r.sug.targetFee!=null?r.sug.targetFee.toFixed(2):"", r.sug&&r.sug.yearsToTarget!=null?r.sug.yearsToTarget:(r.sugReason==="below-floor"?1:""),
+      r.breakEven!=null?r.breakEven:"",
       r.feeNext!=null?r.feeNext.toFixed(2):"", r.feeNextOOD!=null?r.feeNextOOD.toFixed(2):"", r.contractual?"X":"", r.note,
       r.impact!=null?Math.round(r.impact):"", r.flags.filter(f=>f.warn).map(f=>f.text).join("; ")].map(esc).join(","));
     download(`${DISTRICT_CONFIG.reportPrefix}-Fee-Analysis-FY${currentFY}.csv`,[headers.join(","),...dataRows]);
@@ -7143,7 +7202,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
         {[
           {label:"Programs",        value:String(rows.length),                 color:"#00A9CE"},
           {label:"Revenue this FY", value:fmt$0(totalRevenue),                 color:"#00A9CE"},
-          {label:"Need increase",   value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:"below target floor"},
+          {label:"Need increase",   value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:volumeN>0?`below floor · ${volumeN} are volume problems`:"below target floor"},
           {label:"Sunset review",   value:String(sunsetN),                     color:sunsetN>0?"#B42318":"#4A6B00", sub:`target out of reach in ${policyFY.feePhaseYears} yrs at ${Math.round(policyFY.feeStepCap*100)}%/yr`},
           {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:"next FY fee entered"},
           {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"this FY revenue scaled by the fee change"},
@@ -7176,6 +7235,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
             <option value="decided">Decided</option>
             <option value="raise">Needs an increase</option>
             <option value="sunset">Sunset review (target out of reach)</option>
+            <option value="volume">Volume problem (under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full)</option>
             <option value="needs-attention">Needs data check ⚠</option>
             <option value="clean">Complete data only</option>
           </select>
@@ -7202,6 +7262,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
         <span><span style={{color:"#E35205",fontWeight:700}}>●</span> Raise to floor</span>
         <span><span style={{color:"#007A99",fontWeight:700}}>●</span> 3% increase</span>
         <span><span style={{color:"#4A6B00",fontWeight:700}}>●</span> Hold</span>
+        <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Volume problem</span>
         <span><span style={{color:"#B42318",fontWeight:700}}>●</span> Sunset review</span>
         <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
         <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
@@ -7239,8 +7300,9 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
             {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
             {rows.map((row,i)=>{
               const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
-              const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"||sugReason==="phased"?"#E35205":sugReason==="beyond-cap"?"#B42318":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
-              const sugWord = sugReason==="below-floor"?"Raise to floor":sugReason==="phased"?`Year 1 of ${row.sug.yearsToTarget} toward $${row.sug.targetFee.toLocaleString()}`:sugReason==="beyond-cap"?`Capped step. Floor is $${row.sug.targetFee.toLocaleString()}, ${row.sug.yearsToTarget} years away. Sunset review.`:sugReason==="in-range"?"3% increase":sugReason==="above-ceiling"?"already above the target band":sugReason==="subsidy"?"no increase by policy":"";
+              const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"||sugReason==="phased"?"#E35205":sugReason==="volume"?"#8A5E00":sugReason==="beyond-cap"?"#B42318":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"||sugReason==="in-range-hold"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
+              const sugWord = sugReason==="below-floor"?"Raise to floor":sugReason==="phased"?`Year 1 of ${row.sug.yearsToTarget} toward $${row.sug.targetFee.toLocaleString()}`:sugReason==="volume"?`Volume problem: ${Math.round((row.fillRate||0)*100)}% full. Small step only; floor fee is $${row.sug.targetFee.toLocaleString()}. Fix enrollment first.`:sugReason==="beyond-cap"?`Capped step. Floor is $${row.sug.targetFee.toLocaleString()}, ${row.sug.yearsToTarget} years away. Sunset review.`:sugReason==="in-range"?"3% increase":sugReason==="in-range-hold"?"a $5 step would pass the ceiling":sugReason==="above-ceiling"?"already above the target band":sugReason==="subsidy"?"no increase by policy":"";
+              const demandWord = row.sug&&row.sug.demand?`Waitlist ${row.waitlist} at ${Math.round((row.fillRate||0)*100)}% full: demand is there, consider a section too.`:"";
               const noDataCell = <span style={{color:"#C8B8A8",fontStyle:"italic",fontSize:"12px"}}>No data</span>;
               const isOpen = expanded===p.id;
               const gk=groupKey(row); const showGroup=groupBy!=="none"&&(i===0||groupKey(rows[i-1])!==gk);
@@ -7268,7 +7330,10 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                       </div>
                     </div>
                   </td>
-                  <td style={cell}><FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/></td>
+                  <td style={cell}>
+                    <FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/>
+                    {row.feeBasis!=="per participant"&&<div style={{fontSize:"10px",color:"#8A7A6A",marginTop:2}}>{row.feeBasis}</div>}
+                  </td>
                   <td style={cell}><FeeInline value={currentOOD>0?currentOOD:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_ood:v})} title="This year's out of district fee"/></td>
                   <td style={{...cell,fontFamily:"monospace",fontSize:"13px",color:"#00A9CE",fontWeight:600}}>{revPerPart!=null?fmt$(revPerPart):noDataCell}</td>
                   <td style={{...cell,fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:crColor}}>
@@ -7281,9 +7346,12 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                       {warnCount>0&&suggestedFee!=null&&<span style={{fontSize:"10px",color:"#8A5E00",marginLeft:4,fontWeight:400,fontFamily:"inherit"}}>verify</span>}
                     </div>
                     {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600,whiteSpace:"normal",lineHeight:1.3}}>{sugWord}</div>}
+                    {row.suggestedOOD!=null&&<div style={{fontSize:"11px",color:"#8A7A6A"}}>OOD {fmt$(row.suggestedOOD)}</div>}
+                    {demandWord&&<div style={{fontSize:"11px",color:"#007A99",whiteSpace:"normal",lineHeight:1.3}}>{demandWord}</div>}
+                    {row.aboveMarket&&<div style={{fontSize:"11px",color:"#B42318",fontWeight:600,whiteSpace:"normal"}}>Above market: nearby districts charge about {fmt$(row.marketFee)}</div>}
                     {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
                   </td>
-                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_next:v})} title="Next year's resident fee"/></td>
+                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} onSave={v=>savePatch(p.id,(v!=null&&!(feeNextOOD>0))?{fee_next:v,fee_next_nonres:oodFeeFor(v,p.area)}:{fee_next:v})} title="Next year's resident fee.  Out of district fills in by the district rule when blank."/></td>
                   <td style={nextTd}><FeeInline value={feeNextOOD} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/></td>
                   <td style={{...nextTd,textAlign:"center"}}>
                     <input type="checkbox" checked={contractual} onChange={e=>savePatch(p.id,{fee_contractual:e.target.checked})} title="Contractual program" style={{width:16,height:16,cursor:"pointer"}}/>
@@ -7296,6 +7364,11 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                       {!decided&&(currentFee>0||revPerPart!=null)&&<button onClick={()=>holdCurrent(row)} style={{fontSize:"12px",fontWeight:700,color:"#4A6B00",background:"#fff",border:"1px solid rgba(74,107,0,0.4)",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Hold at this year's fee</button>}
                       {decided&&<span style={{fontSize:"12px",fontWeight:700,color:"#4A6B00"}}>✓ Decided</span>}
                       {saving===p.id&&<span style={{fontSize:"11px",color:"#A09080"}}>saving…</span>}
+                      <span style={{marginLeft:"auto",display:"inline-flex",alignItems:"center",gap:6,fontSize:"11px",color:"#8A7A6A"}} title="What nearby districts charge for a comparable program, and where that came from">
+                        Market
+                        <FeeInline value={row.marketFee>0?row.marketFee:null} placeholder="—" width={56} onSave={v=>savePatch(p.id,{market_fee:v})} title="Comparable fee at nearby districts"/>
+                        <FeeInline value={p.market_note||""} text placeholder="who / when" width={110} onSave={v=>savePatch(p.id,{market_note:v})}/>
+                      </span>
                     </div>
                   </td>
                   <td colSpan={3} style={{padding:"0 8px 10px 8px",background:nextBg,verticalAlign:"middle"}}>
@@ -7304,6 +7377,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
                       <div style={{fontSize:"11px",marginTop:4,display:"flex",gap:10,flexWrap:"wrap"}}>
                         <span style={{color:"#8A7A6A"}}>Revenue impact <b style={{fontFamily:"monospace",color:impact==null?"#A09080":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>{impact!=null?(impact>=0?"+":"")+fmt$0(impact):"—"}</b></span>
                         {nextCR!=null&&<span style={{color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">Next year CR <b style={{fontFamily:"monospace"}}>{fmtPct(nextCR)}</b></span>}
+                        {row.breakEven!=null&&target&&!target.expectSubsidy&&<span style={{color:row.capacity>0&&row.breakEven>row.capacity?"#B42318":"#8A7A6A"}} title="Enrollment needed to reach the target floor at this fee, holding cost where it is">Floor needs <b style={{fontFamily:"monospace"}}>{row.breakEven}</b>{row.capacity>0?` of ${row.capacity} capacity`:" enrolled"}{row.capacity>0&&row.breakEven>row.capacity?" (more than the room holds)":""}</span>}
                       </div>
                     )}
                   </td>
@@ -7329,7 +7403,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false}) {
 
       <div className="text-xs space-y-1" style={{color:"#A09080"}}>
         <div><b>How to use it.</b>  Work one area at a time.  For each program: check the ⚠ flags if any, look at CR% against the target band and the suggested fee, then type next year's fee (or click "use suggested" / "hold"), tick Contractual if an outside instructor runs it, and write the one line comment the board will read.  When every row in an area is decided, export the board layout CSV; it matches the Master Fee Report columns (program, this year's fee, next year's fee, contractual, comments) block by block.</div>
-        <div>Suggested fee rule: below the target floor → the fee that reaches the floor, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee in one year.  When the floor is further away than that, the suggestion is this year's capped step and the row says how many years the path takes.  If the path is longer than {policyFY.feePhaseYears} years the program is marked Sunset review: pricing alone will not get it there, so it goes to the four test review (redesign, partner, reduce cost, or divest) rather than being priced out of reach.  Both numbers are set in Formula Config.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
+        <div>Suggested fee rule: resident fees land on ${DISTRICT_CONFIG.feeStep} price points and out of district follows the district rule (× {DISTRICT_CONFIG.oodRatio}, at most ${DISTRICT_CONFIG.oodMaxPremium} more; rentals × {DISTRICT_CONFIG.rentalOodRatio}).  Below the target floor and under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full → a volume problem: one small step, fix enrollment first.  Below the target floor otherwise → the fee that reaches the floor, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee in one year.  When the floor is further away than that, the suggestion is this year's capped step and the row says how many years the path takes.  If the path is longer than {policyFY.feePhaseYears} years the program is marked Sunset review: pricing alone will not get it there, so it goes to the four test review (redesign, partner, reduce cost, or divest) rather than being priced out of reach.  Both numbers are set in Formula Config.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
         <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is this year's revenue scaled by the fee change (next fee ÷ this year's fee, or ÷ rev/part when no fee is entered), minus this year's revenue; it assumes enrollment holds.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
         {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Guide & Resources → Formula Config → step 5).  It is a preview only; targets and suggested fees still use the current method until a manager adopts it.</div>}
       </div>
