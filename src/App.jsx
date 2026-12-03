@@ -1142,9 +1142,12 @@ function CostPanel({px,p,set,isManager=false}) {
         <div className="text-xs font-bold uppercase tracking-widest" style={{color:isAnt?"#00A9CE":"#64748b"}}>Calculated Results</div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-sm">
           {[["Total Costs",dollar(c.direct)],["Admin Overhead (10%)",dollar(c.ao)],["Allocated FT Staff",dollar(c.ftStaff)],
-            ["Allocated Facility",dollar(c.facility)],["Total Program Cost",dollar(c.total)],["Fill Rate",pct(c.fillRate)]].map(([l,v])=>(
+            [c.outdoor&&c.facRateUsed!==FACILITY_COST_PER_HR?"Allocated Land":"Allocated Facility",dollar(c.facility)],
+            ...(p.facility?[[c.capitalInTotal?"Infrastructure":"Infrastructure (not in total)",c.capRateUsed>0?dollar(c.capital):"—"]]:[]),
+            ["Total Program Cost",dollar(c.total)],["Fill Rate",pct(c.fillRate)]].map(([l,v])=>(
             <div key={l}><div className={`text-xs ${lc}`}>{l}</div><div className={`font-bold ${vc2}`}>{v}</div></div>
           ))}
+          {p.facility&&<div className="col-span-2 sm:col-span-3 text-xs" style={{color:"#8A7A6A"}}>{c.roomCalc?`${c.roomCalc.label} at ${c.site}: $${c.capRateUsed}/hr × ${p[px+"facility_hours"]||0} facility hours${c.capitalInTotal?", counted in total cost":", shown alongside until Formula Config counts it"}`:c.capRateUsed>0?`$${c.capRateUsed}/hr × ${p[px+"facility_hours"]||0} facility hours${c.capitalInTotal?"":", shown alongside"}`:p.room?`${c.site} has no hours open on the Capital tab yet, so no infrastructure rate applies`:`Pick a room on Program Info to apply this building's infrastructure rate`}{!(parseFloat(p[px+"facility_hours"])>0)?"  ·  No facility hours entered on this tab, so facility and infrastructure are $0":""}</div>}
         </div>
         <div className="grid grid-cols-3 gap-3 pt-3" style={{borderTop:`1px solid ${rBd}`}}>
           <div><div className={`text-xs ${lc}`}>Cost Recovery</div><div className={`text-xl font-black ${c.crPct>=1?"text-green-600":"text-amber-500"}`}>{pct(c.crPct)}</div></div>
@@ -3956,6 +3959,13 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                   </div>
                 );
               })()}
+              {p.facility&&(()=>{const cr=calcCR(p,hasActuals?"act_":"ant_");return (
+                <div className="rounded px-4 py-2.5 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#6B5744"}}>
+                  <span className="font-bold" style={{color:"#5C462B"}}>Where it runs: {p.facility}{cr.roomCalc?` · ${cr.roomCalc.label}`:p.room?` · ${p.room==="WHOLE"?"whole building":p.room}`:""}</span>
+                  <span>{cr.outdoor&&cr.facRateUsed!==FACILITY_COST_PER_HR?"land":"facility"} ${cr.facRateUsed}/hr: {dollar(Math.round(cr.facility))}</span>
+                  {cr.capRateUsed>0?<span>infrastructure ${cr.capRateUsed}/hr: <b>{dollar(Math.round(cr.capital))}</b>{cr.capitalInTotal?" (in total cost)":" (shown alongside, not in cost recovery yet)"}</span>:<span>infrastructure: {p.room?"no hours open on the Capital tab for this building yet":"pick a room on Program Info to apply a rate"}</span>}
+                  {!cr.capitalInTotal&&cr.capital>0&&<span>with it, CR would be <b>{pct(cr.crPctWithCapital)}</b></span>}
+                </div>);})()}
               {/* Read-only CR status for all users on Summary tab */}
               {svcTarget&&(hasActuals||p.fee>0)&&(()=>{
                 const onTarget=svcTarget.onTarget;
@@ -11472,7 +11482,7 @@ function CapitalTab({db, staffName="", programs=[]}){
     setCfg(prev=>({...prev,[key]:value})); flash("Saved"); return true;
   }
 
-  const subTabs=[["overview","Overview"],["assets","Parks & Facilities"],["hotlist","Hot List"],["fleet","Fleet"],["history","Capital History"],["framework","Framework & Rules"],["acre","Cost per Acre"],["ada","ADA Plan"],["review","Annual Review"],["import","Import"]];
+  const subTabs=[["overview","Overview"],["assets","Parks & Facilities"],["hotlist","Hot List"],["requirement","Requirement"],["fleet","Fleet"],["history","Capital History"],["framework","Framework & Rules"],["acre","Cost per Acre"],["ada","ADA Plan"],["review","Annual Review"],["import","Import"]];
   const shared={db,thisYear,curFY,weights,rules,esc,soft,cfg,assets,parks,facilities,scored,byName,parkScore,items,openItems,backlogItems,rooms,history,ada,assessment,issues,maintSites,itemsFor,pciFor,replValue,backlog,requirement,renewalPerYear,renewalYears,newConstruction,pci,adaOpen,adaCost,staleCount,totalAcres,totalSqft,saveItem,saveAsset,addItem,addHistory,updateHistory,deleteHistory,saveConfig,flash,staffName,programs,reload:load,selected,setSelected,goto:(v,sel)=>{setView(v);if(sel!==undefined)setSelected(sel);}};
 
   if(!loaded) return <div className="p-6 text-sm" style={{color:"#A09080"}}>Loading capital data…</div>;
@@ -11487,15 +11497,17 @@ function CapitalTab({db, staffName="", programs=[]}){
       </div>
       {err&&<div className="rounded p-3 text-sm" style={{background:"#FBE3DA",color:"#9A3A12"}}>{err}</div>}
       {msg&&<div className="rounded p-2 text-xs font-bold" style={{background:"#EEF5E0",color:"#4A6B00"}}>{msg}</div>}
-      <div className="flex gap-1 flex-wrap">
+      <div className="flex gap-1 flex-wrap items-center">
+        {view!=="overview"&&<button onClick={()=>{setView("overview");setSelected(null);}} className="text-xs font-bold px-2 py-1.5" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer"}}>← Back</button>}
         {subTabs.map(([id,label])=>(
-          <button key={id} onClick={()=>setView(id)} className="text-xs font-bold px-3 py-1.5 rounded" style={view===id?{background:"#00A9CE",color:"#fff"}:capBtn(false)}>{label}</button>
+          <button key={id} onClick={()=>{setView(id);setSelected(null);}} className="text-xs font-bold px-3 py-1.5 rounded" style={view===id?{background:"#00A9CE",color:"#fff"}:capBtn(false)}>{label}</button>
         ))}
       </div>
       {view==="overview"&&<CapOverview {...shared}/>}
       {view==="assets"&&<CapAssets {...shared}/>}
       {view==="hotlist"&&<CapHotList {...shared}/>}
       {view==="fleet"&&<CapFleet {...shared}/>}
+      {view==="requirement"&&<CapRequirement {...shared}/>}
       {view==="history"&&<CapHistory {...shared}/>}
       {view==="framework"&&<CapFramework {...shared}/>}
       {view==="acre"&&<CapPerAcre {...shared}/>}
@@ -11778,7 +11790,7 @@ function CapAssetDetail(P){
       {myFac.length>0&&<div className="text-xs mt-3" style={{color:"#6B5744"}}>Buildings here: {myFac.map((f,i)=><span key={f.name}>{i>0?", ":""}<button onClick={()=>open(f.name)} style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer"}}>{f.name}</button></span>)}</div>}
       <div className="mt-3 flex items-center gap-2 text-xs flex-wrap" style={{color:"#6B5744"}}>
         <span className="font-bold" style={{color:"#5C462B"}}>Maintenance app site:</span>
-        <select value={a.maint_asset_id??""} onChange={e=>saveAsset(a.name,{maint_asset_id:e.target.value===""?null:parseInt(e.target.value)})} className="text-xs rounded px-2 py-1" style={capInput}><option value="">not linked</option>{maintSites.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select>
+        <select value={a.maint_asset_id??""} onChange={e=>saveAsset(a.name,{maint_asset_id:e.target.value===""?null:e.target.value})} className="text-xs rounded px-2 py-1" style={capInput}><option value="">not linked</option>{maintSites.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select>
         {a.maint_asset_id&&<span>{myIssues.length} work orders in 3 years · {capMoney(repairCost)} labor and parts{cost>0&&repairCost/3/cost>0.10?<b style={{color:"#E35205"}}> · repairs above 10% of replacement value a year</b>:""}</span>}
         {maintSites.length===0&&<span style={{color:"#A09080"}}>(no sites found in the maintenance app)</span>}
       </div>
@@ -12001,6 +12013,88 @@ function CapHotList(P){
             <td style={capTd()}><select value={it.funding_fy||""} onChange={e=>saveItem(it.id,{funding_fy:e.target.value||null})} className="text-xs rounded px-1 py-0.5" style={capInput}><option value="">—</option>{fyOpts.map(f=><option key={f} value={f}>{f}</option>)}</select></td>
           </tr>
           {editing===it.id&&<tr><td colSpan={11} style={{padding:"4px 8px 10px"}}><CapItemEditor it={it} save={saveItem} thisYear={thisYear} rules={rules} cfg={cfg} staffName={staffName} maintSites={maintSites} onClose={()=>setEditing(null)}/></td></tr>}
+          </React.Fragment>);})}</tbody>
+      </table>
+    </div>
+  </div>);
+}
+
+function CapRequirement(P){
+  const {parks,facilities,itemsFor,thisYear,soft,cfg,requirement,curFY,goto,setSelected,programs}=P;
+  const [open,setOpen]=useState(null);
+  const [kind,setKind]=useState("all");
+  const life=it=>it.useful_life>0?it.useful_life:25;
+  const perYear=it=>((parseFloat(it.repl_cost)||0)/life(it))*soft;
+  const sites=[...facilities.map(a=>({...a,_k:"facility"})),...parks.map(a=>({...a,_k:"park"}))].map(a=>{
+    const its=itemsFor(a).filter(capOpen).filter(it=>parseFloat(it.repl_cost)>0);
+    const req=its.reduce((s,it)=>s+perYear(it),0);
+    const rv=its.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)*soft;
+    const noLife=its.filter(it=>!(it.useful_life>0)).length;
+    const hrs=parseFloat(a.hours_open)||0;
+    return {a,its,req,rv,noLife,hrs,rate:a._k==="facility"&&hrs>0&&req>0?req/hrs:null};
+  }).filter(r=>r.its.length>0);
+  const fleetItems=P.openItems.filter(it=>it.item_type==="vehicle"&&parseFloat(it.repl_cost)>0);
+  const fleetReq=fleetItems.reduce((s,it)=>s+perYear(it),0);
+  const facReq=sites.filter(r=>r.a._k==="facility").reduce((s,r)=>s+r.req,0);
+  const parkReq=sites.filter(r=>r.a._k==="park").reduce((s,r)=>s+r.req,0);
+  const shown=sites.filter(r=>kind==="all"||r.a._k===kind).sort((x,y)=>y.req-x.req);
+  const noLifeTotal=sites.reduce((s,r)=>s+r.noLife,0);
+  function exportCSV(){
+    const esc=v=>{const t=String(v??"");return /[",\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;};
+    const lines=[["Site","Kind","Asset","Type","Installed","Useful life","Replacement cost","Per year","Condition","Replace by"].join(",")];
+    sites.forEach(r=>r.its.forEach(it=>lines.push([r.a.name,r.a._k,it.name,it.item_type,it.install_year||"",it.useful_life||"25 (assumed)",it.repl_cost||"",Math.round(perYear(it)),it.condition||"",capEffYear(it,thisYear)||""].map(esc).join(","))));
+    const blob=new Blob([lines.join("\n")],{type:"text/csv"});const el=document.createElement("a");el.href=URL.createObjectURL(blob);el.download=`${DISTRICT_CONFIG.reportPrefix}-Capital-Requirement-${curFY}.csv`;el.click();
+  }
+  return (<div className="space-y-3">
+    <div className="rounded p-4 text-xs" style={{...capCard,color:"#6B5744"}}>
+      <div className="text-sm font-bold mb-1" style={{color:"#3d2b1a"}}>What keeping up costs, site by site</div>
+      Each asset's replacement cost today ÷ its useful life is the amount to set aside every year so it can be replaced on time.  Add those up and you have the site's yearly requirement; divide a building's by its hours open and you have its infrastructure rate per hour.  Nothing is typed on this tab: it is computed live from the inventory, so a cost or life changed on the Hot List, an asset added, or a sheet loaded on Import changes these numbers the moment it saves.  Assets with no useful life are assumed at 25 years{noLifeTotal>0?` (${noLifeTotal} today; fix them on the Hot List editor)`:""}.{soft>1?`  Soft costs of ${Math.round((soft-1)*100)}% are included.`:"  Hard costs only; a soft cost factor can be set under Framework & Rules."}
+    </div>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <CapTile label="District requirement" value={`${capMoneyK(requirement)}/yr`} sub="every open asset" color="#5C462B"/>
+      <CapTile label="Buildings" value={`${capMoneyK(facReq)}/yr`} sub={`${sites.filter(r=>r.a._k==="facility").length} facilities`} color="#00A9CE" onClick={()=>setKind("facility")}/>
+      <CapTile label="Parks" value={`${capMoneyK(parkReq)}/yr`} sub={`${sites.filter(r=>r.a._k==="park").length} parks with costed assets`} color="#84BD00" onClick={()=>setKind("park")}/>
+      <CapTile label="Fleet" value={`${capMoneyK(fleetReq)}/yr`} sub={`${fleetItems.length} vehicles`} color="#8A5E00" onClick={()=>goto("fleet")}/>
+    </div>
+    <div className="flex items-center gap-2 flex-wrap">
+      {[["all","All sites"],["facility","Facilities"],["park","Parks"]].map(([k,l])=><button key={k} onClick={()=>setKind(k)} className="text-xs font-bold px-3 py-1.5 rounded" style={kind===k?{background:"#5C462B",color:"#fff"}:capBtn(false)}>{l}</button>)}
+      <div className="flex-1"/>
+      <button onClick={exportCSV} className="text-xs font-bold px-3 py-1.5 rounded text-white" style={{background:"#5C462B"}}>⬇ CSV, every asset</button>
+    </div>
+    <div className="rounded overflow-hidden" style={capCard}>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
+        <thead><tr style={capThead}><th style={capTd()}>Site</th><th style={capTd(true)}>Assets</th><th style={capTd(true)}>Replacement value</th><th style={capTd(true)}>Requirement / yr</th><th style={capTd(true)}>Share</th><th style={capTd(true)}>Hours open</th><th style={capTd(true)}>Building $/hr</th><th style={capTd(true)}>Programs here</th></tr></thead>
+        <tbody>{shown.map(r=>{const isOpen=open===r.a.name;const nProg=(programs||[]).filter(p=>p.facility===r.a.name&&!p.is_deleted&&!p.is_archived).length;return (
+          <React.Fragment key={r.a.name}>
+          <tr style={{borderTop:"1px solid rgba(92,70,43,0.08)",cursor:"pointer",background:isOpen?"#FBFAF7":undefined}} onClick={()=>setOpen(isOpen?null:r.a.name)}>
+            <td style={capTd(false,{fontWeight:600,color:"#3d2b1a"})}>{isOpen?"▾ ":"▸ "}{r.a.name}<span className="text-xs font-normal ml-1" style={{color:"#A09080"}}>{r.a._k==="facility"?"building":""}</span></td>
+            <td style={capTd(true)}>{r.its.length}{r.noLife?<span className="text-xs" style={{color:"#8A5E00"}} title="assets with no useful life, assumed 25 years"> ({r.noLife}?)</span>:null}</td>
+            <td style={capTd(true)}>{capMoneyK(r.rv)}</td>
+            <td style={capTd(true,{fontWeight:700,color:"#3d2b1a"})}>{capMoney(r.req)}</td>
+            <td style={capTd(true,{color:"#8A7A6A"})}>{requirement>0?`${(r.req/requirement*100).toFixed(1)}%`:""}</td>
+            <td style={capTd(true)}>{r.a._k==="facility"?(r.hrs?Math.round(r.hrs).toLocaleString():<span style={{color:"#E35205"}}>not set</span>):""}</td>
+            <td style={capTd(true,{fontWeight:700,color:"#007A99"})}>{r.rate!==null?`$${r.rate.toFixed(2)}`:""}</td>
+            <td style={capTd(true,{color:nProg?"#3d2b1a":"#A09080"})}>{nProg||"—"}</td>
+          </tr>
+          {isOpen&&<tr><td colSpan={8} style={{padding:"0 8px 10px 28px"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+              <thead><tr style={capThead}><th style={capTd()}>Asset</th><th style={capTd(true)}>Installed</th><th style={capTd(true)}>Useful life</th><th style={capTd(true)}>Replacement cost</th><th style={capTd()}></th><th style={capTd(true)}>Per year</th><th style={capTd()}>Condition</th><th style={capTd(true)}>Replace by</th></tr></thead>
+              <tbody>{[...r.its].sort((x,y)=>perYear(y)-perYear(x)).map(it=>{const ey=capEffYear(it,thisYear);return (
+                <tr key={it.id} style={{borderTop:"1px solid rgba(92,70,43,0.06)"}}>
+                  <td style={capTd(false,{fontWeight:600})}>{it.name}</td>
+                  <td style={capTd(true)}>{it.install_year||"—"}</td>
+                  <td style={capTd(true,{color:it.useful_life>0?undefined:"#8A5E00"})}>{it.useful_life>0?`${it.useful_life} yrs`:"25 assumed"}</td>
+                  <td style={capTd(true)}>{capMoney(it.repl_cost)}</td>
+                  <td style={capTd(false,{color:"#A09080",whiteSpace:"nowrap"})}>÷ {life(it)}{soft>1?` × ${soft.toFixed(2)}`:""} =</td>
+                  <td style={capTd(true,{fontWeight:700,color:"#3d2b1a"})}>{capMoney(perYear(it))}</td>
+                  <td style={capTd()}>{it.condition?<span style={{color:capCondColor(it.condition),fontWeight:700}}>{it.condition}</span>:<span style={{color:"#A09080"}}>~{capCondFactor(it,thisYear)}</span>}</td>
+                  <td style={capTd(true,{color:ey&&ey<=thisYear?"#E35205":undefined,fontWeight:ey&&ey<=thisYear?700:400})}>{ey||"—"}</td>
+                </tr>);})}
+                <tr style={{borderTop:"2px solid rgba(92,70,43,0.15)",fontWeight:700}}><td style={capTd()}>Total</td><td/><td/><td style={capTd(true)}>{capMoney(r.rv)}</td><td/><td style={capTd(true)}>{capMoney(r.req)}</td><td colSpan={2} style={capTd(false,{fontWeight:400,color:"#6B5744"})}>{r.rate!==null?`÷ ${Math.round(r.hrs).toLocaleString()} hours open = $${r.rate.toFixed(2)} per hour for the whole building`:r.a._k==="facility"?"Enter hours open on the facility page to get a rate per hour":""}</td></tr>
+              </tbody>
+            </table>
+            <div className="text-xs mt-1"><button onClick={()=>goto("assets",r.a.name)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>Open {r.a.name} →</button><span style={{color:"#A09080"}}>  Edit a cost or life on the Hot List (click the asset name) and this recomputes.</span></div>
+          </td></tr>}
           </React.Fragment>);})}</tbody>
       </table>
     </div>
