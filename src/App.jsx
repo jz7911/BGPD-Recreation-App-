@@ -1154,6 +1154,15 @@ function CostPanel({px,p,set,isManager=false}) {
           <div><div className={`text-xs ${lc}`}>Subsidy</div><div className={`text-xl font-black ${vc2}`}>{pct(Math.max(0,c.subPct))}</div></div>
           <div><div className={`text-xs ${lc}`}>Net Profit/(Loss)</div><div className={`text-xl font-black ${c.profit>=0?"text-green-600":"text-red-500"}`}>{dollar(c.profit)}</div></div>
         </div>
+        {c.capital>0&&!c.capitalInTotal&&(
+          <div className="rounded px-3 py-2 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#FFF4DC",border:"1px solid rgba(138,94,0,0.25)",color:"#6B5744"}}>
+            <span className="font-bold" style={{color:"#8A5E00"}}>Preview with infrastructure ({dollar(c.capital)}):</span>
+            <span>total cost <b>{dollar(c.totalWithCapital)}</b></span>
+            <span>cost recovery <b>{pct(c.crPctWithCapital)}</b></span>
+            <span>net <b style={{color:(c.revenue-c.totalWithCapital)>=0?"#4A6B00":"#B42318"}}>{dollar(c.revenue-c.totalWithCapital)}</b></span>
+            <span style={{color:"#A09080"}}>Not counted yet.  The figures above are what the district uses today.</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -3959,13 +3968,22 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                   </div>
                 );
               })()}
-              {p.facility&&(()=>{const cr=calcCR(p,hasActuals?"act_":"ant_");return (
+              {p.facility&&(()=>{const cr=calcCR(p,hasActuals?"act_":"ant_");return (<>
                 <div className="rounded px-4 py-2.5 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#6B5744"}}>
                   <span className="font-bold" style={{color:"#5C462B"}}>Where it runs: {p.facility}{cr.roomCalc?` · ${cr.roomCalc.label}`:p.room?` · ${p.room==="WHOLE"?"whole building":p.room}`:""}</span>
                   <span>{cr.outdoor&&cr.facRateUsed!==FACILITY_COST_PER_HR?"land":"facility"} ${cr.facRateUsed}/hr: {dollar(Math.round(cr.facility))}</span>
                   {cr.capRateUsed>0?<span>infrastructure ${cr.capRateUsed}/hr: <b>{dollar(Math.round(cr.capital))}</b>{cr.capitalInTotal?" (in total cost)":" (shown alongside, not in cost recovery yet)"}</span>:<span>infrastructure: {p.room?"no hours open on the Capital tab for this building yet":"pick a room on Program Info to apply a rate"}</span>}
-                  {!cr.capitalInTotal&&cr.capital>0&&<span>with it, CR would be <b>{pct(cr.crPctWithCapital)}</b></span>}
-                </div>);})()}
+                </div>
+                {!cr.capitalInTotal&&cr.capital>0&&(
+                  <div className="rounded px-4 py-2.5 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#FFF4DC",border:"1px solid rgba(138,94,0,0.25)",color:"#6B5744"}}>
+                    <span className="font-bold" style={{color:"#8A5E00"}}>Preview with infrastructure counted:</span>
+                    <span>total cost {dollar(Math.round(cr.total))} → <b>{dollar(Math.round(cr.totalWithCapital))}</b></span>
+                    <span>cost recovery {pct(cr.crPct)} → <b>{pct(cr.crPctWithCapital)}</b></span>
+                    <span>net {dollar(Math.round(cr.profit))} → <b style={{color:(cr.revenue-cr.totalWithCapital)>=0?"#4A6B00":"#B42318"}}>{dollar(Math.round(cr.revenue-cr.totalWithCapital))}</b></span>
+                    <span style={{color:"#A09080"}}>Shown so you can see it coming.  The numbers above are the ones in use until the district turns the charge on.</span>
+                  </div>
+                )}
+                </>);})()}
               {/* Read-only CR status for all users on Summary tab */}
               {svcTarget&&(hasActuals||p.fee>0)&&(()=>{
                 const onTarget=svcTarget.onTarget;
@@ -9718,6 +9736,15 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
         <div>Each year gets its own row.  Add the next fiscal year in May from the adopted budget; years are offered up to three ahead.</div>
       </div>
 
+      {fyRow&&(()=>{const on=!!fyRow.capital_in_total;const n=programs.filter(p=>!p.is_deleted&&!p.is_archived&&String(p.year)===String(fySel)&&p.facility&&p.room).length;return (
+        <div className="rounded px-4 py-3 flex items-center gap-4 flex-wrap" style={{background:on?"#EEF5E0":"#FFF4DC",border:`1px solid ${on?"#C0DD97":"rgba(138,94,0,0.3)"}`}}>
+          <div className="flex-1 min-w-[260px]">
+            <div className="text-sm font-bold" style={{color:on?"#4A6B00":"#8A5E00"}}>Infrastructure charge, FY {fySel}: {on?"counts in cost recovery and fees":"shown alongside only"}</div>
+            <div className="text-xs mt-0.5" style={{color:"#6B5744"}}>{on?"Every program with a room picked carries its room rate × hours in total cost.  Cost recovery, targets and suggested fees include it.":"The charge appears on cost sheets but does not move cost recovery, targets or suggested fees.  Turn it on when the district is ready to count building wear as a program cost."}  {n} FY {fySel} program{n!==1?"s have":" has"} a room picked today.</div>
+          </div>
+          <button onClick={()=>saveRow(fyRow,{capital_in_total:!on})} disabled={saving===fySel} className="text-xs font-bold px-4 py-2 rounded text-white shrink-0 disabled:opacity-50" style={{background:on?"#8A5E00":"#4A6B00"}}>{on?"Turn off for FY "+fySel:"Turn on for FY "+fySel}</button>
+        </div>);})()}
+
       <Section step={1} title="Rates in use now, by fiscal year" sub="These four rates drive every cost recovery number in the app.  Default FT salary is used for any staff member with no loaded cost on file.  Facility is the utility cost per program hour.  Infrastructure $/hr is a capital set aside per facility hour: leave it at 0 until the district decides to use it, and tick the box only if it should count in the total cost and the fees.  Loaded staff costs switches the formula from the default salary to each person's own cost from step 2.  Save is per row.">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -11582,6 +11609,7 @@ function CapOverview(P){
           <span>FY {nextFY}: <b>{capMoneyK(sum(nxt))}</b> on {nxt.length} items</span>
           <span>Requirement: <b>{capMoneyK(requirement)}</b> a year{nxt.length>0?<>, so next year's ask is <b style={{color:sum(nxt)>=requirement?"#4A6B00":"#8A5E00"}}>{Math.round(sum(nxt)/requirement*100)}%</b> of it</>:""}</span>
           <span>Programs with a building or park set: <b>{inBuildings}</b> of {total}{inBuildings<total?<button onClick={()=>goto("assets")} className="ml-1 font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>(set them on each program's form)</button>:""}</span>
+          {(()=>{const on=getFyConfig(curFY).capitalInTotal;return <span>Infrastructure charge FY {curFY}: <b style={{color:on?"#4A6B00":"#8A5E00"}}>{on?"counts in cost recovery":"shown alongside only"}</b> <button onClick={async()=>{const {error}=await P.db.from("fy_config").upsert({fiscal_year:curFY,capital_in_total:!on},{onConflict:"fiscal_year"});if(error){P.flash("Could not save: "+error.message);return;}_fyConfig[curFY]={...(_fyConfig[curFY]||{fiscal_year:curFY}),capital_in_total:!on};P.flash(on?"Infrastructure now shown alongside only":"Infrastructure now counts in cost recovery");}} className="ml-1 font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>({on?"turn off":"turn on"})</button></span>;})()}
         </div>);
     })()}
     <div className="grid gap-4 md:grid-cols-2">
