@@ -11171,6 +11171,7 @@ function AppInner() {
     {id:"history",label:"Multi-Season"},
     {id:"kpi",label:"Guide & Resources"},
     ...(effectiveManager?[{id:"capital",label:"Capital"}]:[]),
+    ...(effectiveManager?[{id:"development",label:"Development"}]:[]),
   ];
   const showingForm = editingProgram||addingProgram;
 
@@ -11293,6 +11294,7 @@ function AppInner() {
             {tab==="survey"&&(
               <TimeSurveyTab db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager} onApplied={()=>fetchAll()}/>
             )}
+            {tab==="development"&&effectiveManager&&(<DevTab db={supabase} staffName={staffName}/>)}
             {tab==="capital"&&effectiveManager&&(
               <CapitalTab db={supabase} staffName={staffName} programs={programs}/>
             )}
@@ -12533,6 +12535,152 @@ function CapImport(P){
         {result&&<span className="text-xs" style={{color:result.failed?"#E35205":"#4A6B00"}}>{result.done} loaded{result.failed?`, ${result.failed} failed: ${result.firstErr}`:""}</span>}
       </div>
     </div>}
+  </div>);
+}
+
+// ─── Development fiscal impact (manager only) ─────────────────────────────────
+// What a new or annexed development brings in, fees plus Park District property tax,
+// per home and in total, benchmarked against what comparable homes actually produce.
+// Benchmarks come from the resident spend match summary.  No address, household or
+// account data is stored here: only the aggregated per unit figures.
+const DEV_DEFAULT_BENCH=[{type:"single_family",label:"Single family",fees:692,tax:1115},{type:"townhome",label:"Townhome",fees:349,tax:917},{type:"condominium",label:"Condominium",fees:218,tax:600},{type:"rental",label:"Rental (per unit)",fees:349,tax:917}];
+function devMoney(v){return v===null||v===undefined||isNaN(v)?"—":"$"+Math.round(v).toLocaleString("en-US");}
+function devPct(a,b){if(!b)return null;return (a-b)/b;}
+function DevTab({db, staffName=""}){
+  const [view,setView]=useState("calc");
+  const [bench,setBench]=useState(DEV_DEFAULT_BENCH);
+  const [ctx,setCtx]=useState({district_avg_fees:337,link_crossing_fees:472,link_crossing_tax:988,existing_stock:[],note:""});
+  const [projects,setProjects]=useState([]);
+  const [loaded,setLoaded]=useState(false);
+  const [err,setErr]=useState(""); const [msg,setMsg]=useState("");
+  const flash=t=>{setMsg(t);setTimeout(()=>setMsg(""),3000);};
+  const load=useCallback(async()=>{
+    try{
+      const [c,p]=await Promise.all([db.from("cap_config").select("key,value").in("key",["dev_benchmarks","dev_context"]),db.from("dev_projects").select("*").order("created_at")]);
+      if(c.error) throw c.error;
+      (c.data||[]).forEach(r=>{if(r.key==="dev_benchmarks"&&Array.isArray(r.value))setBench(r.value);if(r.key==="dev_context"&&r.value)setCtx(x=>({...x,...r.value}));});
+      setProjects(p.data||[]); setLoaded(true);
+    }catch(ex){setErr("Could not load: "+(ex.message||"unknown"));setLoaded(true);}
+  },[db]);
+  useEffect(()=>{load();},[load]);
+  const benchFor=t=>bench.find(b=>b.type===t)||{fees:0,tax:0};
+  function projBench(units){units=units||{};let u=0,f=0,t=0;bench.forEach(b=>{const n=parseFloat(units[b.type])||0;u+=n;f+=n*(parseFloat(b.fees)||0);t+=n*(parseFloat(b.tax)||0);});return {units:u,fees:f,tax:t,feesPerUnit:u?f/u:0,taxPerUnit:u?t/u:0};}
+  async function saveProject(row){const {data,error}=await db.from("dev_projects").insert({...row,created_by:staffName}).select().single();if(error){flash("Could not save: "+error.message);return;}setProjects(p=>[...p,data]);flash("Saved");}
+  async function deleteProject(id){const {error}=await db.from("dev_projects").delete().eq("id",id);if(error){flash("Could not delete: "+error.message);return;}setProjects(p=>p.filter(x=>x.id!==id));}
+  async function saveBench(next){const {error}=await db.from("cap_config").upsert({key:"dev_benchmarks",value:next,updated_by:staffName,updated_at:new Date().toISOString()},{onConflict:"key"});if(error){flash("Could not save: "+error.message);return;}setBench(next);flash("Saved");}
+  const subTabs=[["calc","Calculator"],["projects","Developments & back test"],["benchmarks","Benchmarks"]];
+  if(!loaded) return <div className="p-6 text-sm" style={{color:"#A09080"}}>Loading…</div>;
+  return (<div className="p-4 space-y-4">
+    <div className="rounded p-4 text-white" style={{background:"#5C462B"}}>
+      <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager view</div>
+      <div className="text-lg font-black">Development fiscal impact</div>
+      <div className="text-xs mt-1 max-w-3xl" style={{color:"rgba(255,255,255,0.75)"}}>What a development brings in, fees plus Park District property tax, per home and in total, against what comparable homes actually produce.  Benchmarks only; no resident address, household or account data is stored here.</div>
+    </div>
+    {err&&<div className="rounded p-3 text-sm" style={{background:"#FBE3DA",color:"#9A3A12"}}>{err}</div>}
+    {msg&&<div className="rounded p-2 text-xs font-bold" style={{background:"#EEF5E0",color:"#4A6B00"}}>{msg}</div>}
+    <div className="flex gap-1 flex-wrap">{subTabs.map(([id,l])=><button key={id} onClick={()=>setView(id)} className="text-xs font-bold px-3 py-1.5 rounded" style={view===id?{background:"#00A9CE",color:"#fff"}:capBtn(false)}>{l}</button>)}</div>
+    {view==="calc"&&<DevCalc bench={bench} ctx={ctx} benchFor={benchFor} projBench={projBench} saveProject={saveProject}/>}
+    {view==="projects"&&<DevProjects projects={projects} projBench={projBench} deleteProject={deleteProject}/>}
+    {view==="benchmarks"&&<DevBenchmarks bench={bench} ctx={ctx} saveBench={saveBench}/>}
+  </div>);
+}
+function DevCalc({bench,ctx,projBench,saveProject}){
+  const [name,setName]=useState(""); const [county,setCounty]=useState("Lake");
+  const [units,setUnits]=useState({}); const [showStudy,setShowStudy]=useState(false);
+  const [studyFees,setStudyFees]=useState(""); const [studyTax,setStudyTax]=useState("");
+  const b=projBench(units); const perHomeFees=b.feesPerUnit;
+  const studyF=parseFloat(studyFees)||0, studyT=parseFloat(studyTax)||0;
+  const setU=(t,v)=>setUnits(u=>({...u,[t]:v}));
+  const vsAvg=devPct(perHomeFees,ctx.district_avg_fees);
+  return (<div className="space-y-3">
+    <div className="rounded p-4" style={capCard}>
+      <div className="grid gap-3 sm:grid-cols-4 items-end">
+        <label className="text-xs font-bold" style={{color:"#5C462B"}}>Development name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Fox Hill II" className="text-xs rounded px-2 py-1.5 w-full font-normal mt-1" style={capInput}/></label>
+        <label className="text-xs font-bold" style={{color:"#5C462B"}}>County<select value={county} onChange={e=>setCounty(e.target.value)} className="text-xs rounded px-2 py-1.5 w-full font-normal mt-1" style={capInput}><option>Lake</option><option>Cook</option><option>Mixed</option></select></label>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-4 mt-3">
+        {bench.map(bb=>(<label key={bb.type} className="text-xs font-bold" style={{color:"#5C462B"}}>{bb.label}<div className="text-xs font-normal" style={{color:"#A09080"}}>{devMoney(bb.fees)} fees · {devMoney(bb.tax)} tax / unit</div><input type="number" value={units[bb.type]??""} onChange={e=>setU(bb.type,e.target.value)} placeholder="0 units" className="text-xs rounded px-2 py-1.5 w-full font-normal mt-1" style={capInput}/></label>))}
+      </div>
+    </div>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <CapTile label="Homes" value={b.units?b.units.toLocaleString():"—"} sub={county}/>
+      <CapTile label="Annual fees" value={devMoney(b.fees)} sub={b.units?`${devMoney(perHomeFees)} per home`:""} color="#00A9CE"/>
+      <CapTile label="Annual PD property tax" value={devMoney(b.tax)} sub={b.units?`${devMoney(b.taxPerUnit)} per home`:""} color="#84BD00"/>
+      <CapTile label="Combined" value={devMoney(b.fees+b.tax)} sub={b.units?`${devMoney((b.fees+b.tax)/b.units)} per home`:""} color="#5C462B"/>
+    </div>
+    {b.units>0&&<div className="rounded p-3 text-xs" style={{...capCard,color:"#6B5744"}}>
+      Fees per home here are <b>{devMoney(perHomeFees)}</b> against a district average of <b>{devMoney(ctx.district_avg_fees)}</b>{vsAvg!==null?<>, <b style={{color:vsAvg>=0?"#4A6B00":"#E35205"}}>{vsAvg>=0?"+":""}{Math.round(vsAvg*100)}%</b></>:""}.  New developments usually run above the district average because participation is higher in newer housing.  Link Crossing, the most recent built development, actually produced {devMoney(ctx.link_crossing_fees)} in fees and {devMoney(ctx.link_crossing_tax)} in Park District tax per home.
+    </div>}
+    <div className="rounded p-4" style={capCard}>
+      <button onClick={()=>setShowStudy(s=>!s)} className="text-xs font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>{showStudy?"− Hide":"+ Compare against a developer's fiscal study"}</button>
+      {showStudy&&<div className="mt-2 space-y-2">
+        <div className="text-xs" style={{color:"#6B5744"}}>Enter the study's projected per unit figures.  The app shows them against our benchmark, the same back test done by hand in the staff summary.</div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-xs font-bold" style={{color:"#5C462B"}}>Study fees per unit<input type="number" value={studyFees} onChange={e=>setStudyFees(e.target.value)} className="text-xs rounded px-2 py-1.5 w-full font-normal mt-1" style={capInput}/></label>
+          <label className="text-xs font-bold" style={{color:"#5C462B"}}>Study PD tax per unit<input type="number" value={studyTax} onChange={e=>setStudyTax(e.target.value)} className="text-xs rounded px-2 py-1.5 w-full font-normal mt-1" style={capInput}/></label>
+        </div>
+        {b.units>0&&<table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}><thead><tr style={capThead}><th style={capTd()}></th><th style={capTd(true)}>Study</th><th style={capTd(true)}>Our benchmark</th><th style={capTd(true)}>Difference</th></tr></thead><tbody>
+          {[["Fees per unit",studyF,perHomeFees],["PD tax per unit",studyT,b.taxPerUnit]].map(([l,sv,bv])=>{const d=devPct(sv,bv);return (<tr key={l} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}><td style={capTd(false,{fontWeight:600})}>{l}</td><td style={capTd(true)}>{sv?devMoney(sv):"—"}</td><td style={capTd(true)}>{devMoney(bv)}</td><td style={capTd(true,{fontWeight:700,color:d===null?"#A09080":Math.abs(d)<=0.1?"#4A6B00":"#E35205"})}>{d===null||!sv?"—":`${d>=0?"+":""}${Math.round(d*100)}%`}</td></tr>);})}
+        </tbody></table>}
+      </div>}
+    </div>
+    <div className="flex items-center gap-2">
+      <button disabled={!name||!b.units} onClick={()=>{saveProject({name,county,units:Object.fromEntries(bench.map(bb=>[bb.type,parseFloat(units[bb.type])||0]).filter(([k,v])=>v>0)),study_fees_per_unit:studyF||null,study_tax_per_unit:studyT||null,benchmark_fees_per_unit:Math.round(b.feesPerUnit),benchmark_tax_per_unit:Math.round(b.taxPerUnit),status:"Projected"});setName("");setUnits({});setStudyFees("");setStudyTax("");}} className="text-xs font-bold px-3 py-1.5 rounded" style={{...capBtn(true),opacity:!name||!b.units?0.5:1}}>Save this development</button>
+      <span className="text-xs" style={{color:"#8A7A6A"}}>Saved developments show on the next tab with the study versus benchmark back test.</span>
+    </div>
+  </div>);
+}
+function DevProjects({projects,projBench,deleteProject}){
+  if(!projects.length) return <div className="rounded p-4 text-xs" style={{...capCard,color:"#A09080"}}>No developments saved yet.  Build one on the Calculator tab.</div>;
+  const basis=p=>{const af=parseFloat(p.actual_fees_per_unit),at=parseFloat(p.actual_tax_per_unit);if(!isNaN(af)||!isNaN(at))return {kind:"actual",fees:af,tax:at};const bf=parseFloat(p.benchmark_fees_per_unit),bt=parseFloat(p.benchmark_tax_per_unit);if(!isNaN(bf)||!isNaN(bt))return {kind:"benchmark",fees:bf,tax:bt};const b=projBench(p.units);return {kind:"benchmark",fees:b.feesPerUnit,tax:b.taxPerUnit};};
+  return (<div className="space-y-3">
+    <div className="rounded p-3 text-xs" style={{...capCard,color:"#6B5744"}}>Study is what the developer's fiscal study projected.  For a built development the comparison is its <b>actual</b> per home result; for one not yet occupied it is the <b>benchmark</b> from comparable homes.  A study well above that number is the signal to question it.  Link Crossing is the proof: the 2016 study came within 2% of what it actually produced.</div>
+    <div className="rounded overflow-x-auto" style={capCard}>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px",minWidth:"100%"}}>
+        <thead><tr style={capThead}><th style={capTd()}>Development</th><th style={capTd()}>Study</th><th style={capTd(true)}>Units</th><th style={capTd(true)}>Study fees</th><th style={capTd(true)}>Actual / benchmark</th><th style={capTd(true)}>Study tax</th><th style={capTd(true)}>Actual / benchmark</th><th style={capTd()}>Status</th><th style={capTd()}></th></tr></thead>
+        <tbody>{projects.map(p=>{const u=projBench(p.units).units;const bs=basis(p);const fv=devPct(parseFloat(p.study_fees_per_unit),bs.fees);const tv=devPct(parseFloat(p.study_tax_per_unit),bs.tax);const tag=k=>k==="actual"?<span className="text-xs" style={{color:"#4A6B00"}}> actual</span>:<span className="text-xs" style={{color:"#A09080"}}> bench</span>;return (
+          <tr key={p.id} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}>
+            <td style={capTd(false,{fontWeight:600,color:"#3d2b1a"})}>{p.name}{p.county?<span className="text-xs font-normal" style={{color:"#A09080"}}> · {p.county}</span>:null}{p.notes?<div className="text-xs font-normal" style={{color:"#A09080",maxWidth:220,whiteSpace:"normal"}}>{p.notes}</div>:null}</td>
+            <td style={capTd(false,{color:"#6B5744"})}>{p.study_firm||"—"}{p.study_date?<div className="text-xs" style={{color:"#A09080"}}>{p.study_date}</div>:null}</td>
+            <td style={capTd(true)}>{u||"—"}</td>
+            <td style={capTd(true)}>{p.study_fees_per_unit?devMoney(p.study_fees_per_unit):"—"}</td>
+            <td style={capTd(true,{color:fv!==null&&Math.abs(fv)>0.1?"#E35205":"#3d2b1a"})}>{isNaN(bs.fees)?"—":devMoney(bs.fees)}{tag(bs.kind)}{fv!==null&&p.study_fees_per_unit?<span className="text-xs" style={{color:Math.abs(fv)>0.1?"#E35205":"#4A6B00"}}> ({fv>=0?"+":""}{Math.round(fv*100)}%)</span>:null}</td>
+            <td style={capTd(true)}>{p.study_tax_per_unit?devMoney(p.study_tax_per_unit):"—"}</td>
+            <td style={capTd(true,{color:tv!==null&&Math.abs(tv)>0.1?"#E35205":"#3d2b1a"})}>{isNaN(bs.tax)?"—":devMoney(bs.tax)}{tag(bs.kind)}{tv!==null&&p.study_tax_per_unit?<span className="text-xs" style={{color:Math.abs(tv)>0.1?"#E35205":"#4A6B00"}}> ({tv>=0?"+":""}{Math.round(tv*100)}%)</span>:null}</td>
+            <td style={capTd(false,{color:"#6B5744"})}>{p.status||""}</td>
+            <td style={capTd()}>{p.created_by!=="seed"&&<button onClick={()=>{if(confirm("Delete "+p.name+"?"))deleteProject(p.id);}} className="text-xs" style={{color:"#E35205",background:"none",border:"none",cursor:"pointer"}}>delete</button>}</td>
+          </tr>);})}</tbody>
+      </table>
+    </div>
+  </div>);
+}
+function DevBenchmarks({bench,ctx,saveBench}){
+  const [draft,setDraft]=useState(()=>bench.map(b=>({...b})));
+  useEffect(()=>{setDraft(bench.map(b=>({...b})));},[bench]);
+  const set=(i,k,v)=>setDraft(d=>d.map((x,j)=>j===i?{...x,[k]:v}:x));
+  return (<div className="space-y-3">
+    <div className="rounded p-4" style={capCard}>
+      <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Per unit benchmarks</div>
+      <div className="text-xs mt-1 mb-3" style={{color:"#6B5744"}}>Annual fees and Park District property tax a home of each type produces, from the resident spend match summary.  Single family and townhome come from Link Crossing actuals applied by type; the condominium tax is an editable estimate.  Edit here when Laurie refreshes the match.</div>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
+        <thead><tr style={capThead}><th style={capTd()}>Type</th><th style={capTd(true)}>Fees / home</th><th style={capTd(true)}>PD tax / home</th></tr></thead>
+        <tbody>{draft.map((b,i)=>(<tr key={b.type} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}>
+          <td style={capTd(false,{fontWeight:600})}>{b.label}</td>
+          <td style={capTd(true)}><input type="number" value={b.fees} onChange={e=>set(i,"fees",parseFloat(e.target.value)||0)} className="text-xs rounded px-1 py-0.5" style={{...capInput,width:90,textAlign:"right"}}/></td>
+          <td style={capTd(true)}><input type="number" value={b.tax} onChange={e=>set(i,"tax",parseFloat(e.target.value)||0)} className="text-xs rounded px-1 py-0.5" style={{...capInput,width:90,textAlign:"right"}}/></td>
+        </tr>))}</tbody>
+      </table>
+      <button onClick={()=>saveBench(draft)} className="text-xs font-bold px-3 py-1.5 rounded mt-3" style={capBtn(true)}>Save benchmarks</button>
+    </div>
+    {ctx.existing_stock&&ctx.existing_stock.length>0&&<div className="rounded p-4" style={capCard}>
+      <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Existing stock, for context</div>
+      <div className="text-xs mt-1 mb-2" style={{color:"#6B5744"}}>Revenue per home across all homes, the participation point: participating households spend about the same everywhere; the difference between a $527 home and a $45 home is how many have an account, not how much each spends.</div>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
+        <thead><tr style={capThead}><th style={capTd()}>Group</th><th style={capTd(true)}>Homes</th><th style={capTd(true)}>Participation</th><th style={capTd(true)}>Revenue / home</th></tr></thead>
+        <tbody>{ctx.existing_stock.map((r,i)=>(<tr key={i} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}><td style={capTd(false,{fontWeight:600})}>{r.group}</td><td style={capTd(true)}>{(r.homes||0).toLocaleString()}</td><td style={capTd(true)}>{Math.round((r.participation||0)*100)}%</td><td style={capTd(true)}>{devMoney(r.rev_per_home)}</td></tr>))}</tbody>
+      </table>
+    </div>}
+    {ctx.note&&<div className="rounded p-3 text-xs" style={{...capCard,color:"#8A7A6A"}}>{ctx.note}</div>}
   </div>);
 }
 
