@@ -144,7 +144,7 @@ function saveLastUsed(staffName, patch) {
 // ─── DB columns ───────────────────────────────────────────────────────────────
 const DB_FIELDS = [
   "id","created_at",
-  "name","area","season","year","classification","service_category","facility",
+  "name","area","season","year","classification","service_category","facility","room",
   "trend","nps","notes","staff_name","co_staff_name","co_staff_workload_pct","waitlist",
   "ant_capacity","ant_enrollment","ant_revenue","ant_revenue2","act_revenue2","revenue2_label","ant_revenue3","act_revenue3","revenue3_label",
   "ant_personnel","ant_commodities","ant_contractuals",
@@ -184,7 +184,30 @@ let _loadedOnce = false;
 let _capAssets = {};   // name → {kind, park, capital_rate_per_hr}
 let _capItems  = [];   // cap_items (open and closed) with the columns the summaries need
 let _capCfg    = {};   // cap_config key → value
+let _capRooms  = [];   // cap_rooms: facility, room, sqft
 function capAssetFor(name){ return name ? (_capAssets[name]||null) : null; }
+function capRoomsFor(name){ return name ? _capRooms.filter(r=>r.facility===name) : []; }
+// A building's yearly requirement: every open asset's replacement cost ÷ useful life, plus soft costs
+function capBuildingRequirement(name){
+  const a=_capAssets[name]; if(!a) return 0;
+  const soft=1+(parseFloat(_capCfg.soft_cost_pct)||0);
+  return _capItems.filter(it=>it.status!=="done"&&it.status!=="removed"&&(a.kind==="park"?(it.location===name&&!it.facility):(it.facility===name)))
+    .reduce((s,it)=>s+((parseFloat(it.repl_cost)||0)/(it.useful_life>0?it.useful_life:25)),0)*soft;
+}
+// Building rate per hour open; null until hours_open is entered
+function capBuildingRate(name){
+  const a=_capAssets[name]; if(!a||!(parseFloat(a.hours_open)>0)) return null;
+  const req=capBuildingRequirement(name); return req>0?req/parseFloat(a.hours_open):null;
+}
+// Room rate: building rate × the room's share of the floor.  "WHOLE" is the whole building.
+function capRoomRate(facility, room){
+  const a=_capAssets[facility]; const br=capBuildingRate(facility);
+  if(!a||br===null||!room) return null;
+  if(room==="WHOLE") return {rate:br, share:1, sqft:parseFloat(a.sqft)||0, label:"whole building"};
+  const r=_capRooms.find(x=>x.facility===facility&&x.room===room); const bs=parseFloat(a.sqft)||0;
+  if(!r||!(parseFloat(r.sqft)>0)||!(bs>0)) return null;
+  const share=parseFloat(r.sqft)/bs; return {rate:br*share, share, sqft:parseFloat(r.sqft), label:r.room};
+}
 function capAssetNames(){ const all=Object.values(_capAssets); return {facilities:all.filter(a=>a.kind==="facility").map(a=>a.name).sort(), parks:all.filter(a=>a.kind==="park").map(a=>a.name).sort()}; }   // set after the first successful fetch so refreshes never unmount the page
 // mode "current" = the rates every screen uses today.
 // mode "proposed" = the side by side preview a manager can turn on in Formula Config;
@@ -300,8 +323,9 @@ function calcCR(p0, px, mode="current") {
   const site       = capAssetFor(p.facility);
   const outdoor    = !!(site && site.kind==="park");
   const facRateUsed= outdoor && outdoorRate>0 ? outdoorRate : facilityRate;
+  const roomCalc   = site && site.kind==="facility" ? capRoomRate(p.facility, p.room) : null;
   const siteCap    = site ? parseFloat(site.capital_rate_per_hr)||0 : 0;
-  const capRateUsed= siteCap>0 ? siteCap : capitalRate;
+  const capRateUsed= roomCalc ? Math.round(roomCalc.rate*100)/100 : siteCap>0 ? siteCap : capitalRate;
   const personnel    = p[px+"personnel"]      || 0;
   const commodities  = p[px+"commodities"]    || 0;
   const contractuals = p[px+"contractuals"]   || 0;
@@ -336,7 +360,7 @@ function calcCR(p0, px, mode="current") {
   const totalWithCapital = operating + capital;
   return {
     direct, ao, ftStaff, facility, capital, operating, totalWithCapital, capitalInTotal,
-    facRateUsed, capRateUsed, outdoor, site: site?site.name:null,
+    facRateUsed, capRateUsed, outdoor, site: site?site.name:null, roomCalc,
     crPctOperating: operating > 0 ? revenue / operating : 0,
     crPctWithCapital: totalWithCapital > 0 ? revenue / totalWithCapital : 0,
     total, revenue,
@@ -3673,6 +3697,15 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                       <optgroup label="Parks (outdoor)">{n.parks.map(f=><option key={f} value={f}>{f}</option>)}</optgroup>
                     </select>
                     <div className="text-xs" style={{color:"#8A7A6A"}}>The building or park most of the hours happen in.  One per program.</div>
+                    {capAssetFor(p.facility)?.kind==="facility"&&(()=>{const rooms=capRoomsFor(p.facility);const rr=capRoomRate(p.facility,p.room);return (
+                      <div className="mt-1">
+                        <select className="w-full px-3 py-2 text-sm focus:outline-none transition bg-white" style={{border:"1px solid rgba(92,70,43,0.15)",borderRadius:"2px"}} value={p.room||""} onChange={e=>setField("room")(e.target.value||null)}>
+                          <option value="">Room: not set (no infrastructure charge)</option>
+                          <option value="WHOLE">Whole building</option>
+                          {rooms.map(r=><option key={r.room} value={r.room}>{r.room}{r.sqft?` · ${Math.round(r.sqft).toLocaleString()} sf`:""}</option>)}
+                        </select>
+                        <div className="text-xs" style={{color:"#8A7A6A"}}>{rr?`Infrastructure charge: $${rr.rate.toFixed(2)} per hour (${(rr.share*100).toFixed(1)}% of the building's $${(rr.rate/rr.share).toFixed(2)}/hr).`:p.room?"This building has no hours open entered yet, so no charge applies until a manager adds them on the Capital tab.":"The room sets the share of the building's wear this program carries."}</div>
+                      </div>);})()}
                   </div>);})()}
                 <div>
                   <Inp label="Season"              value={p.season}               onChange={v=>{setField("season")(v);setField("budget_mode")(v==="All Year"?"annual":"seasonal");}}  options={SEASONS}/>
@@ -6980,7 +7013,7 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
           <Line label={`+ Admin overhead (${pc(cfg.adminOverhead).replace(".0","")})`} calc={`${$(cr.direct)} × ${cfg.adminOverhead}`} value={$(cr.ao)}/>
           <Line label="+ FT staff allocation" calc={ftCalc} value={$(cr.ftStaff)}/>
           <Line label={cr.outdoor&&cfg.outdoorRate>0?"+ Land charge (park program)":"+ Facility charge"} calc={`${pa.act_facility_hours||0} hrs × $${cr.facRateUsed}/hr${cr.site?` · ${cr.site}`:""}`} value={$(cr.facility)}/>
-          {cr.capRateUsed>0&&<Line label={cr.capitalInTotal?"+ Infrastructure reinvestment":"Infrastructure reinvestment (shown, not in total)"} calc={`${pa.act_facility_hours||0} hrs × $${cr.capRateUsed}/hr${cr.capRateUsed!==cfg.capitalRate?" (this building's rate)":""}`} value={$(cr.capital)}/>}
+          {cr.capRateUsed>0&&<Line label={cr.capitalInTotal?"+ Infrastructure reinvestment":"Infrastructure reinvestment (shown, not in total)"} calc={cr.roomCalc?`${pa.act_facility_hours||0} hrs × $${cr.capRateUsed}/hr (${cr.roomCalc.label}, ${(cr.roomCalc.share*100).toFixed(1)}% of ${cr.site} × $${(cr.roomCalc.rate/cr.roomCalc.share).toFixed(2)}/hr building rate)`:`${pa.act_facility_hours||0} hrs × $${cr.capRateUsed}/hr${cr.capRateUsed!==cfg.capitalRate?" (this building's rate)":""}`} value={$(cr.capital)}/>}
           <Line label={cr.capRateUsed>0&&!cr.capitalInTotal?"= Total operating cost":"= Total cost"} value={$(cr.total)} bold/>
           {cr.capRateUsed>0&&!cr.capitalInTotal&&<Line label="With capital" calc={`CR with capital ${pc(cr.crPctWithCapital)}`} value={$(cr.totalWithCapital)}/>}
         </div>
@@ -10931,12 +10964,13 @@ function AppInner() {
           supabase.from("fy_config").select("*"),
           supabase.from("staff_costs").select("*"),
           supabase.from("time_standards").select("*"),
-          supabase.from("cap_assets").select("name,kind,park,capital_rate_per_hr,classification,acres").then(r=>r,()=>({data:null})),
+          supabase.from("cap_assets").select("name,kind,park,capital_rate_per_hr,classification,acres,sqft,hours_open").then(r=>r,()=>({data:null})),
+          supabase.from("cap_rooms").select("facility,room,sqft").then(r=>r,()=>({data:null})),
           supabase.from("cap_items").select("id,item_type,location,facility,name,status,priority,install_year,useful_life,repl_year,repl_cost,condition,condition_date,funding_fy,one_for_one").then(r=>r,()=>({data:null})),
           supabase.from("cap_config").select("key,value").then(r=>r,()=>({data:null})),
         ]),
         timeout.then(()=>{ throw new Error("timeout"); })
-      ]).then(res=>{ const [a,b,c,d,ca,ci,cc]=res; if(ca&&ca.data){_capAssets={};ca.data.forEach(r=>{_capAssets[r.name]=r;});} if(ci&&ci.data){_capItems=ci.data;} if(cc&&cc.data){_capCfg={};cc.data.forEach(r=>{_capCfg[r.key]=r.value;});} return [a,b,c,d]; });
+      ]).then(res=>{ const [a,b,c,d,ca,cr,ci,cc]=res; if(ca&&ca.data){_capAssets={};ca.data.forEach(r=>{_capAssets[r.name]=r;});} if(cr&&cr.data){_capRooms=cr.data;} if(ci&&ci.data){_capItems=ci.data;} if(cc&&cc.data){_capCfg={};cc.data.forEach(r=>{_capCfg[r.key]=r.value;});} return [a,b,c,d]; });
       if(fe) throw fe;
       if(cfgData) {
         _fyConfig = {};
@@ -11361,7 +11395,7 @@ function CapitalTab({db, staffName="", programs=[]}){
       const e=[a,i,r,h,d,s,c].find(x=>x&&x.error);
       if(e) throw e.error;
       setAssets(a.data||[]); setItems(i.data||[]); setRooms(r.data||[]); setHistory(h.data||[]); setAda(d.data||[]); setAssessment(s.data||[]);
-      _capAssets={}; (a.data||[]).forEach(row=>{_capAssets[row.name]=row;}); _capItems=i.data||[];
+      _capAssets={}; (a.data||[]).forEach(row=>{_capAssets[row.name]=row;}); _capItems=i.data||[]; _capRooms=r.data||[];
       setIssues((iss&&iss.data)||[]); setMaintSites((ms&&ms.data)||[]);
       const next={...cfg};
       (c.data||[]).forEach(row=>{ if(row.value!==null&&row.value!==undefined) next[row.key]=row.value; });
@@ -11748,11 +11782,25 @@ function CapAssetDetail(P){
         {a.maint_asset_id&&<span>{myIssues.length} work orders in 3 years · {capMoney(repairCost)} labor and parts{cost>0&&repairCost/3/cost>0.10?<b style={{color:"#E35205"}}> · repairs above 10% of replacement value a year</b>:""}</span>}
         {maintSites.length===0&&<span style={{color:"#A09080"}}>(no sites found in the maintenance app)</span>}
       </div>
-      {a.kind==="facility"&&<div className="mt-2 flex items-center gap-2 text-xs flex-wrap" style={{color:"#6B5744"}}>
-        <span className="font-bold" style={{color:"#5C462B"}}>Infrastructure rate for programs here:</span>
-        <input type="number" step="0.25" defaultValue={a.capital_rate_per_hr??""} placeholder={`district rate ${getFyConfig(P.curFY).capitalRate}`} onBlur={e=>{const v=e.target.value===""?null:parseFloat(e.target.value);if(v!==(a.capital_rate_per_hr??null))saveAsset(a.name,{capital_rate_per_hr:v});}} className="text-xs rounded px-2 py-1" style={{...capInput,width:120}}/>
-        <span>$/program hour.  Blank uses the district rate from Formula Config.  {(()=>{const its=itemsFor(a).filter(capOpen);const req=its.reduce((s,it)=>s+((parseFloat(it.repl_cost)||0)/(it.useful_life>0?it.useful_life:25)),0);const pr=capProgramsAt(P.programs,a.name,P.curFY);return req>0?<>This building's own requirement is {capMoney(req)} a year{pr.hours>0?<>; over {Math.round(pr.hours).toLocaleString()} program hours that is <b>${(req/pr.hours).toFixed(2)}/hr</b></>:""}.</>:"";})()}</span>
-      </div>}
+      {a.kind==="facility"&&(()=>{
+        const req=capBuildingRequirement(a.name); const br=capBuildingRate(a.name); const bs=parseFloat(a.sqft)||0;
+        const myRooms=rooms.filter(r=>r.facility===a.name);
+        return (
+        <div className="mt-3 rounded p-3" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.1)"}}>
+          <div className="flex items-center gap-2 text-xs flex-wrap" style={{color:"#6B5744"}}>
+            <span className="font-bold" style={{color:"#5C462B"}}>Hours open per year:</span>
+            <input type="number" step="100" defaultValue={a.hours_open??""} placeholder="e.g. 6000" onBlur={e=>{const v=e.target.value===""?null:parseFloat(e.target.value);if(v!==(a.hours_open??null))saveAsset(a.name,{hours_open:v});}} className="text-xs rounded px-2 py-1" style={{...capInput,width:100}}/>
+            <span>Yearly requirement <b>{capMoney(req)}</b>{br!==null?<> ÷ {Math.round(a.hours_open).toLocaleString()} hrs = <b style={{color:"#007A99"}}>${br.toFixed(2)} per hour</b> for the whole building</>:<>.  Enter the hours and the app works out the rate per hour, then each room's share by square footage.</>}</span>
+          </div>
+          {br!==null&&bs>0&&<table className="mt-2" style={{borderCollapse:"collapse",fontSize:"12px"}}>
+            <thead><tr style={capThead}><th style={capTd()}>Room</th><th style={capTd(true)}>Sq ft</th><th style={capTd(true)}>Share</th><th style={capTd(true)}>Infrastructure $/hr</th><th style={capTd(true)}>Programs using it</th></tr></thead>
+            <tbody>
+              {[{room:"Whole building",sqft:bs,share:1,key:"WHOLE"},...myRooms.filter(r=>parseFloat(r.sqft)>0).map(r=>({room:r.room,sqft:parseFloat(r.sqft),share:parseFloat(r.sqft)/bs,key:r.room}))].map(r=>{const n=(P.programs||[]).filter(p=>p.facility===a.name&&p.room===r.key&&!p.is_deleted&&!p.is_archived).length;return (
+                <tr key={r.key} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}><td style={capTd(false,{fontWeight:r.key==="WHOLE"?700:400})}>{r.room}</td><td style={capTd(true)}>{Math.round(r.sqft).toLocaleString()}</td><td style={capTd(true)}>{(r.share*100).toFixed(1)}%</td><td style={capTd(true,{fontWeight:700,color:"#007A99"})}>${(br*r.share).toFixed(2)}</td><td style={capTd(true,{color:n?"#3d2b1a":"#A09080"})}>{n||"—"}</td></tr>);})}
+            </tbody>
+          </table>}
+          <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>A program picks its room on the program form and carries room rate × its hours.  Programs here with no room carry {parseFloat(a.capital_rate_per_hr)>0?`this building's typed rate of $${a.capital_rate_per_hr}/hr`:getFyConfig(P.curFY).capitalRate>0?`the district rate of $${getFyConfig(P.curFY).capitalRate}/hr`:"nothing"}.  Typed rate override for those: <input type="number" step="0.25" defaultValue={a.capital_rate_per_hr??""} placeholder="none" onBlur={e=>{const v=e.target.value===""?null:parseFloat(e.target.value);if(v!==(a.capital_rate_per_hr??null))saveAsset(a.name,{capital_rate_per_hr:v});}} className="text-xs rounded px-1 py-0.5 ml-1" style={{...capInput,width:70}}/></div>
+        </div>);})()}
     </div>
 
     {(()=>{
@@ -11824,7 +11872,7 @@ function CapAssetDetail(P){
       </table>}
     </div>
 
-    {rooms.filter(r=>r.facility===a.name).length>0&&<div className="rounded p-4" style={capCard}>
+    {rooms.filter(r=>r.facility===a.name).length>0&&capBuildingRate(a.name)===null&&<div className="rounded p-4" style={capCard}>
       <div className="text-sm font-bold mb-2" style={{color:"#3d2b1a"}}>Rooms and rentable areas</div>
       <div className="flex gap-1 flex-wrap">{rooms.filter(r=>r.facility===a.name).map(r=><span key={r.id} className="text-xs px-2 py-0.5 rounded" style={{background:"#F3EFE8",color:"#5C462B"}}>{r.room}: {capNum(r.sqft)} sf</span>)}</div>
     </div>}
