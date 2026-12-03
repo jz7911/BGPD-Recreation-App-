@@ -144,7 +144,7 @@ function saveLastUsed(staffName, patch) {
 // ─── DB columns ───────────────────────────────────────────────────────────────
 const DB_FIELDS = [
   "id","created_at",
-  "name","area","season","year","classification","service_category",
+  "name","area","season","year","classification","service_category","facility",
   "trend","nps","notes","staff_name","co_staff_name","co_staff_workload_pct","waitlist",
   "ant_capacity","ant_enrollment","ant_revenue","ant_revenue2","act_revenue2","revenue2_label","ant_revenue3","act_revenue3","revenue3_label",
   "ant_personnel","ant_commodities","ant_contractuals",
@@ -177,7 +177,15 @@ function cleanForDB(p) {
 // ─── Calculations ─────────────────────────────────────────────────────────────
 // FY Config lookup — populated from Supabase fy_config table on load
 let _fyConfig = {};
-let _loadedOnce = false;   // set after the first successful fetch so refreshes never unmount the page
+let _loadedOnce = false;
+// Capital tab data shared with the formula: where each program runs (a park or a
+// facility from cap_assets), the asset inventory, and the capital settings.
+// Loaded with fy_config; the app runs fine without them.
+let _capAssets = {};   // name → {kind, park, capital_rate_per_hr}
+let _capItems  = [];   // cap_items (open and closed) with the columns the summaries need
+let _capCfg    = {};   // cap_config key → value
+function capAssetFor(name){ return name ? (_capAssets[name]||null) : null; }
+function capAssetNames(){ const all=Object.values(_capAssets); return {facilities:all.filter(a=>a.kind==="facility").map(a=>a.name).sort(), parks:all.filter(a=>a.kind==="park").map(a=>a.name).sort()}; }   // set after the first successful fetch so refreshes never unmount the page
 // mode "current" = the rates every screen uses today.
 // mode "proposed" = the side by side preview a manager can turn on in Formula Config;
 // each proposed value falls back to the current one when blank.
@@ -193,6 +201,9 @@ function getFyConfig(fy, mode="current") {
     // When true, the capital charge is part of total cost, so CR, targets and
     // suggested fees all include it.  When false it is shown alongside only.
     capitalInTotal:!!cfg.capital_in_total,
+    // Land charge per program hour for programs that run in a park.  0 means park
+    // programs keep carrying the $3 facility rate until a land rate is adopted.
+    outdoorRate:   parseFloat(cfg.outdoor_rate_per_hr)||0,
     // Loaded cost per staff member replaces the default salary only when adopted
     useStaffCosts: !!cfg.use_staff_costs,
     compareEnabled:!!cfg.compare_enabled,
@@ -218,6 +229,7 @@ function getFyConfig(fy, mode="current") {
     adminOverhead: num(cfg.proposed_admin_overhead) ?? cur.adminOverhead,
     facilityRate:  num(cfg.proposed_facility_rate)  ?? cur.facilityRate,
     capitalRate:   num(cfg.proposed_capital_rate_per_hr) ?? cur.capitalRate,
+    outdoorRate:   num(cfg.proposed_outdoor_rate_per_hr) ?? cur.outdoorRate,
     capitalInTotal:true,
     useStaffCosts: cfg.proposed_use_staff_costs!==false,
     proposed:true,
@@ -281,7 +293,15 @@ function withUmbrellaActuals(p){
 
 function calcCR(p0, px, mode="current") {
   const p = px==="act_" ? withUmbrellaActuals(p0) : p0;
-  const {ftSalary, facilityRate, adminOverhead, capitalRate, capitalInTotal, useStaffCosts} = getFyConfig(p.year, mode);
+  const {ftSalary, facilityRate, adminOverhead, capitalRate, capitalInTotal, useStaffCosts, outdoorRate} = getFyConfig(p.year, mode);
+  // Where the program runs decides which rates apply: a park program carries the land
+  // rate instead of the $3 utility rate once one is adopted; a facility with its own
+  // infrastructure rate on the Capital tab uses that instead of the district rate.
+  const site       = capAssetFor(p.facility);
+  const outdoor    = !!(site && site.kind==="park");
+  const facRateUsed= outdoor && outdoorRate>0 ? outdoorRate : facilityRate;
+  const siteCap    = site ? parseFloat(site.capital_rate_per_hr)||0 : 0;
+  const capRateUsed= siteCap>0 ? siteCap : capitalRate;
   const personnel    = p[px+"personnel"]      || 0;
   const commodities  = p[px+"commodities"]    || 0;
   const contractuals = p[px+"contractuals"]   || 0;
@@ -309,13 +329,14 @@ function calcCR(p0, px, mode="current") {
   const priCost  = useStaffCosts ? getStaffCost(p.staff_name, ftSalary) : ftSalary;
   const coCost   = useStaffCosts ? getStaffCost(p.co_staff_name, ftSalary) : ftSalary;
   const ftStaff  = priCost * priPct + (p.co_staff_name ? coCost * coPct : 0);
-  const facility = facilityRate * facHrs;
-  const capital  = capitalRate * facHrs;
+  const facility = facRateUsed * facHrs;
+  const capital  = capRateUsed * facHrs;
   const operating= direct + ao + ftStaff + facility;
   const total    = capitalInTotal ? operating + capital : operating;
   const totalWithCapital = operating + capital;
   return {
     direct, ao, ftStaff, facility, capital, operating, totalWithCapital, capitalInTotal,
+    facRateUsed, capRateUsed, outdoor, site: site?site.name:null,
     crPctOperating: operating > 0 ? revenue / operating : 0,
     crPctWithCapital: totalWithCapital > 0 ? revenue / totalWithCapital : 0,
     total, revenue,
@@ -2741,6 +2762,8 @@ function ManagerDashboard({programs,staffName,onEdit,onAddProgram}) {
         // The other way to fund renewal: the infrastructure reinvestment charge in Formula Config (facility hours × $/hr)
         const capCharge=capKpis.reduce((a,p)=>a+(calcCR(p,"act_").capital||0),0);
         const capRateYears=[...new Set(capKpis.map(p=>getFyConfig(p.year).capitalRate).filter(r=>r>0))];
+        // What the Capital tab says the need is, so the percentage has something to stand against
+        const capSum=capSummary(capitalYear==="all"?null:capitalYear);
         return(
           <div className="bg-white p-5" style={{borderRadius:"4px",border:"1px solid rgba(92,70,43,0.09)"}}>
             <div className="flex items-start justify-between flex-wrap gap-3 mb-4">
@@ -2800,6 +2823,11 @@ function ManagerDashboard({programs,staffName,onEdit,onAddProgram}) {
                   {capRateYears.length>0
                     ?<div>Compare: the infrastructure reinvestment charge in Formula Config (${capRateYears.join("/")} per facility hour) would build <b>{dollar(Math.round(capCharge))}</b> into program costs for these programs instead.</div>
                     :<div>The other route is the infrastructure reinvestment charge in Formula Config: a set aside per facility hour built into each program's cost and fee rather than taken from surplus after the fact.  It is off (0) today.</div>}
+                  {capSum.loaded&&<div style={{borderTop:"1px solid rgba(0,169,206,0.15)",paddingTop:6,marginTop:6}}>
+                    <b>Against the need (Capital tab):</b> keeping up every asset takes <b>{dollar(Math.round(capSum.requirement))}</b> a year ({dollar(Math.round(capSum.facilityRequirement))} for buildings).  The backlog is <b>{dollar(Math.round(capSum.backlog))}</b> across {capSum.backlogCount} assets.
+                    {suggested>0&&<> The {capitalPct}% set aside covers <b>{Math.round(suggested/capSum.facilityRequirement*100)}%</b> of the building requirement.</>}
+                    {capSum.ask>0&&<> Hot list items funded in FY {capitalYear}: {dollar(Math.round(capSum.ask))}.</>}
+                  </div>}
                 </div>
               </div>
             ):(
@@ -3636,6 +3664,16 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                     hint={(()=>{const total=parseFloat(p.ant_custom_workload)||(p.ant_program_type&&p.ant_program_type!=="Custom"?(PROGRAM_TYPES.find(t=>t.label===p.ant_program_type)?.pct||0)*100:0);const coShare=parseFloat(p.co_staff_workload_pct)||0;const primaryShare=Math.max(0,total-coShare);return `${p.staff_name||"Primary"}: ${primaryShare.toFixed(1)}% · ${p.co_staff_name}: ${coShare.toFixed(1)}% · Total program: ${total.toFixed(1)}%`;})()}/>
                 )}
                 <Inp label="Area"                value={p.area}                 onChange={setField("area")}              options={AREAS}/>
+                {(()=>{const n=capAssetNames(); if(!n.facilities.length&&!n.parks.length) return null; return (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs font-bold uppercase" style={{letterSpacing:"0.10em",color:"#6B5744"}}>Where it runs</label>
+                    <select className="w-full px-3 py-2 text-sm focus:outline-none transition bg-white" style={{border:"1px solid rgba(92,70,43,0.15)",borderRadius:"2px"}} value={p.facility||""} onChange={e=>setField("facility")(e.target.value||null)}>
+                      <option value="">Not set</option>
+                      <optgroup label="Facilities">{n.facilities.map(f=><option key={f} value={f}>{f}</option>)}</optgroup>
+                      <optgroup label="Parks (outdoor)">{n.parks.map(f=><option key={f} value={f}>{f}</option>)}</optgroup>
+                    </select>
+                    <div className="text-xs" style={{color:"#8A7A6A"}}>The building or park most of the hours happen in.  One per program.</div>
+                  </div>);})()}
                 <div>
                   <Inp label="Season"              value={p.season}               onChange={v=>{setField("season")(v);setField("budget_mode")(v==="All Year"?"annual":"seasonal");}}  options={SEASONS}/>
                   {p.season==="All Year"&&(
@@ -6142,6 +6180,17 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
               </div>
             )}
 
+            {/* Where it runs: the building's condition from the Capital tab.  Sometimes the room is the problem, not the program. */}
+            {matchedProgram?.facility&&(()=>{
+              const ss=capSiteSummary(matchedProgram.facility); if(!ss) return null;
+              const band=capPciBand(ss.pci);
+              return (
+                <div className="rounded-lg px-4 py-3 text-xs" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
+                  <b>Where it runs: {matchedProgram.facility}.</b>  {ss.count>0?<>{ss.count} assets on the Capital tab, condition index <b style={{color:band.c}}>{ss.pci===null?"—":`${Math.round(ss.pci*100)}% (${band.t})`}</b>, {ss.backlogCount} past due or rated poor{ss.top.length>0?<>: {ss.top.map(t=>t.name).join(", ")}</>:""}.  If enrollment is soft and the space is tired, fix the space before pricing or sunsetting the program.</>:<>No assets recorded for this site on the Capital tab yet.</>}
+                </div>
+              );
+            })()}
+
             {/* Gap actions — 110% process.  Shown when the program is below its target or the decision is not Continue/Expand */}
             {(()=>{
               const svc=matchedProgram?.service_category||"";
@@ -6930,10 +6979,10 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
           <Line label="Direct costs" calc={`personnel ${$(d.personnel)} + commodities ${$(d.commodities)} + contractuals ${$(d.contractuals)}${d.other1?` + other ${$(d.other1)}`:""}${d.other2?` + other 2 ${$(d.other2)}`:""}${d.clubhouse?` + clubhouse ${$(d.clubhouse)}`:""}`} value={$(cr.direct)}/>
           <Line label={`+ Admin overhead (${pc(cfg.adminOverhead).replace(".0","")})`} calc={`${$(cr.direct)} × ${cfg.adminOverhead}`} value={$(cr.ao)}/>
           <Line label="+ FT staff allocation" calc={ftCalc} value={$(cr.ftStaff)}/>
-          <Line label="+ Facility charge" calc={`${pa.act_facility_hours||0} hrs × $${cfg.facilityRate}/hr`} value={$(cr.facility)}/>
-          {cfg.capitalRate>0&&<Line label={cr.capitalInTotal?"+ Infrastructure reinvestment":"Infrastructure reinvestment (shown, not in total)"} calc={`${pa.act_facility_hours||0} hrs × $${cfg.capitalRate}/hr`} value={$(cr.capital)}/>}
-          <Line label={cfg.capitalRate>0&&!cr.capitalInTotal?"= Total operating cost":"= Total cost"} value={$(cr.total)} bold/>
-          {cfg.capitalRate>0&&!cr.capitalInTotal&&<Line label="With capital" calc={`CR with capital ${pc(cr.crPctWithCapital)}`} value={$(cr.totalWithCapital)}/>}
+          <Line label={cr.outdoor&&cfg.outdoorRate>0?"+ Land charge (park program)":"+ Facility charge"} calc={`${pa.act_facility_hours||0} hrs × $${cr.facRateUsed}/hr${cr.site?` · ${cr.site}`:""}`} value={$(cr.facility)}/>
+          {cr.capRateUsed>0&&<Line label={cr.capitalInTotal?"+ Infrastructure reinvestment":"Infrastructure reinvestment (shown, not in total)"} calc={`${pa.act_facility_hours||0} hrs × $${cr.capRateUsed}/hr${cr.capRateUsed!==cfg.capitalRate?" (this building's rate)":""}`} value={$(cr.capital)}/>}
+          <Line label={cr.capRateUsed>0&&!cr.capitalInTotal?"= Total operating cost":"= Total cost"} value={$(cr.total)} bold/>
+          {cr.capRateUsed>0&&!cr.capitalInTotal&&<Line label="With capital" calc={`CR with capital ${pc(cr.crPctWithCapital)}`} value={$(cr.totalWithCapital)}/>}
         </div>
         <div className="space-y-0.5">
           <div className="text-xs font-bold uppercase tracking-widest mb-1" style={{color:"#5C462B"}}>Revenue and cost recovery</div>
@@ -6954,8 +7003,8 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
           <div className="flex flex-wrap gap-x-4 gap-y-0.5">
             <span>Overhead {pc(pcfg.adminOverhead).replace(".0","")}: <b>{$(prop.ao)}</b></span>
             <span>FT staff{pcfg.useStaffCosts?" at loaded cost":""}: <b>{$(prop.ftStaff)}</b></span>
-            <span>Facility ${pcfg.facilityRate}/hr: <b>{$(prop.facility)}</b></span>
-            {pcfg.capitalRate>0&&<span>Infrastructure ${pcfg.capitalRate}/hr: <b>{$(prop.capital)}</b></span>}
+            <span>{prop.outdoor&&pcfg.outdoorRate>0?"Land":"Facility"} ${prop.facRateUsed}/hr: <b>{$(prop.facility)}</b></span>
+            {prop.capRateUsed>0&&<span>Infrastructure ${prop.capRateUsed}/hr: <b>{$(prop.capital)}</b></span>}
             <span>Total: <b>{$(prop.total)}</b></span>
             <span>CR: <b>{pc(prop.crPct)}</b> vs {pc(cr.crPct)} today</span>
           </div>
@@ -7910,8 +7959,14 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
             <div className="rounded-lg border border-slate-200 p-4 space-y-1" style={{borderTop:"3px solid #00A9CE"}}>
               <div className="text-xs font-bold text-slate-700 uppercase tracking-widest">Facility Overhead</div>
               <div className="text-3xl font-black font-semibold">$3<span className="text-lg font-semibold text-slate-700">/hr</span></div>
-              <div className="text-xs text-slate-700">Applied to all facility hours used</div>
+              <div className="text-xs text-slate-700">Applied to all facility hours used.  This is the measured cost of running the room: heat, lights, water.</div>
             </div>
+            {(()=>{const fys=Object.keys(_fyConfig).sort().reverse();const cur=fys.length?getFyConfig(fys[0]):null;return (
+            <div className="rounded-lg border border-slate-200 p-4 space-y-1" style={{borderTop:"3px solid #5C462B"}}>
+              <div className="text-xs font-bold text-slate-700 uppercase tracking-widest">Infrastructure Reinvestment</div>
+              <div className="text-3xl font-black font-semibold">{cur&&cur.capitalRate>0?<>${cur.capitalRate}<span className="text-lg font-semibold text-slate-700">/hr</span></>:<span className="text-lg font-semibold text-slate-700">Not yet set</span>}</div>
+              <div className="text-xs text-slate-700">A second per hour charge for wearing the building out: roofs, HVAC, floors, pools, spread over their useful life.  The $3 keeps the lights on; this one replaces the roof.  Both can apply to the same hour.  A park program carries a land rate instead of the $3 once one is adopted.</div>
+            </div>);})()}
             <div className="rounded-lg border border-slate-200 p-4 space-y-1" style={{borderTop:"3px solid #00A9CE"}}>
               <div className="text-xs font-bold text-slate-700 uppercase tracking-widest">Annual FT Compensation</div>
               <div className="text-3xl font-black font-semibold">$97,700</div>
@@ -9472,6 +9527,8 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
       proposed_admin_overhead:merged.proposed_admin_overhead===""||merged.proposed_admin_overhead==null?null:parseFloat(merged.proposed_admin_overhead),
       proposed_facility_rate:merged.proposed_facility_rate===""||merged.proposed_facility_rate==null?null:parseFloat(merged.proposed_facility_rate),
       proposed_capital_rate_per_hr:merged.proposed_capital_rate_per_hr===""||merged.proposed_capital_rate_per_hr==null?null:parseFloat(merged.proposed_capital_rate_per_hr),
+      outdoor_rate_per_hr:parseFloat(merged.outdoor_rate_per_hr)||0,
+      proposed_outdoor_rate_per_hr:merged.proposed_outdoor_rate_per_hr===""||merged.proposed_outdoor_rate_per_hr==null?null:parseFloat(merged.proposed_outdoor_rate_per_hr),
       proposed_use_staff_costs:merged.proposed_use_staff_costs!==false,
       fee_phase_years:parseInt(merged.fee_phase_years)>0?parseInt(merged.fee_phase_years):5,
       fee_step_cap:merged.fee_step_cap===""||merged.fee_step_cap==null?0.15:parseFloat(merged.fee_step_cap),
@@ -9572,6 +9629,15 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
   const fwHours=parseFloat(fw.program_hours)||facHoursBudget||0;
   const fwOpRate=fwHours>0?(parseFloat(fw.operating_cost)||0)/fwHours:0;
   const fwCapRate=fwHours>0?(parseFloat(fw.capital_cost)||0)/fwHours:0;
+  // What the Capital tab says the set aside should be, and what is actually planned
+  const capSum=useMemo(()=>capSummary(fySel),[fySel,rows]);
+  // Outdoor: programs that run in a park carry the land rate instead of the $3
+  const outdoorHoursBudget=useMemo(()=>fyProgs.filter(p=>capAssetFor(p.facility)?.kind==="park").reduce((s,p)=>s+(parseFloat(p.ant_facility_hours)||parseFloat(p.act_facility_hours)||0),0),[fyProgs]);
+  const outdoorProgCount=useMemo(()=>fyProgs.filter(p=>capAssetFor(p.facility)?.kind==="park").length,[fyProgs]);
+  const landCost=parseFloat(fyRow?.land_maint_cost)||0;
+  const fwOutHours=parseFloat(fw.outdoor_hours)||outdoorHoursBudget||0;
+  const fwOutShare=fw.outdoor_share===""||fw.outdoor_share==null?100:parseFloat(fw.outdoor_share)||0;
+  const fwOutRate=fwOutHours>0?landCost*(fwOutShare/100)/fwOutHours:0;
 
   const $=n=>"$"+Math.round(n||0).toLocaleString();
   const inputCls="text-sm rounded border border-slate-200 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-300";
@@ -9774,9 +9840,15 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
             sub="The $3/hr in use is the measured utility cost per program hour and stays as is.  Use this only to test a fuller facility charge (custodial, maintenance, parks staff time) or to size the infrastructure reinvestment rate: annual capital set aside divided by program hours.  Nothing here changes the rates in use; the blue button sends the results to step 5.">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="text-xs text-slate-700">Facility operating cost for programs ($/yr)
-                <input type="number" value={fw.operating_cost??""} onChange={e=>setFw("operating_cost",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
+                <input type="number" value={fw.operating_cost??""} onChange={e=>setFw("operating_cost",e.target.value)} className={inputCls+" w-full mt-1"}/>
+                <span className="text-slate-500">Custodial, maintenance, parks staff time in buildings.  No capital here; that is the next box.</span></label>
               <label className="text-xs text-slate-700">Annual capital set aside ($/yr)
-                <input type="number" value={fw.capital_cost??""} onChange={e=>setFw("capital_cost",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
+                <input type="number" value={fw.capital_cost??""} onChange={e=>setFw("capital_cost",e.target.value)} className={inputCls+" w-full mt-1"}/>
+                {capSum.loaded&&<span className="text-slate-500 block">From the Capital tab:
+                  <button type="button" onClick={()=>setFw("capital_cost",Math.round(capSum.facilityRequirement))} className="font-bold ml-1" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>use {$(capSum.facilityRequirement)}</button> (what keeping up the buildings takes each year)
+                  {capSum.facilityAsk>0&&<> · <button type="button" onClick={()=>setFw("capital_cost",Math.round(capSum.facilityAsk))} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>use {$(capSum.facilityAsk)}</button> (building items on the hot list funded in FY {fySel})</>}
+                </span>}
+                {!capSum.loaded&&<span className="text-slate-500">The Capital tab fills this in once the inventory is loaded.</span>}</label>
               <label className="text-xs text-slate-700">Program hours per year
                 <input type="number" value={fw.program_hours??""} placeholder={String(Math.round(facHoursBudget))} onChange={e=>setFw("program_hours",e.target.value)} className={inputCls+" w-full mt-1"}/>
                 <span className="text-slate-500">Blank = {Math.round(facHoursBudget).toLocaleString()} budgeted hours across FY {fySel} programs</span></label>
@@ -9787,22 +9859,48 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
               <div><div className="text-slate-500">Computed infrastructure rate</div><div className="font-mono font-bold" style={{color:"#007A99"}}>${fwCapRate.toFixed(2)}/hr</div></div>
               <div><div className="text-slate-500">In use now</div><div className="font-mono font-bold">${(parseFloat(fyRow.capital_rate_per_hr)||0).toFixed(2)}/hr</div></div>
             </div>
+            {capSum.loaded&&<div className="mt-2 text-xs" style={{color:"#6B5744"}}>The $3 utility rate and the infrastructure rate are different costs and both apply to a building program: one runs the room, the other wears it out.  District wide requirement across every asset is {$(capSum.requirement)} a year; the building share is {$(capSum.facilityRequirement)}.  A building can carry its own infrastructure rate instead of the district one: set it on that facility's page in the Capital tab.</div>}
             <div className="flex items-center gap-2 mt-3 flex-wrap">
               <button onClick={()=>saveRow(fyRow,{proposed_facility_rate:Math.round(fwOpRate*100)/100,proposed_capital_rate_per_hr:Math.round(fwCapRate*100)/100})} disabled={!fwHours||saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#00A9CE",color:"#fff",borderRadius:"2px",border:"none"}}>Send both to step 5 as proposed rates</button>
               <button onClick={()=>saveRow(fyRow)} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#5C462B",borderRadius:"2px",border:"1px solid rgba(92,70,43,0.3)"}}>Save these numbers (rates unchanged)</button>
               <span className="text-xs" style={{color:"#8A7A6A"}}>Proposed rates only show in the step 5 preview until adopted.</span>
             </div>
+            <div className="mt-5 pt-4" style={{borderTop:"1px dashed rgba(92,70,43,0.2)"}}>
+              <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Outdoor programs: the land rate</div>
+              <div className="text-xs mt-0.5 mb-3" style={{color:"#6B5744"}}>A program that runs in a park has no building, so the $3 utility rate does not fit.  Instead it carries a share of what the land costs to keep: the Cost per Acre figure on the Capital tab divided by outdoor program hours.  Until a land rate is adopted, park programs keep the $3.  {outdoorProgCount>0?`${outdoorProgCount} FY ${fySel} program${outdoorProgCount!==1?"s":""} run in a park (${Math.round(outdoorHoursBudget).toLocaleString()} hours).`:"No FY "+fySel+" program has a park set as where it runs yet."}</div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="text-xs text-slate-700">Land maintenance cost, FY {fySel}
+                  <div className="font-mono font-bold text-sm mt-1" style={{color:landCost>0?"#3d2b1a":"#A09080"}}>{landCost>0?$(landCost):"not entered"}</div>
+                  <span className="text-slate-500">Entered on the Capital tab, Cost per Acre.  {landCost>0?"":"Nothing happens here until it is."}</span></div>
+                <label className="text-xs text-slate-700">Share carried by programs (%)
+                  <input type="number" value={fw.outdoor_share??""} placeholder="100" onChange={e=>setFw("outdoor_share",e.target.value)} className={inputCls+" w-full mt-1"}/>
+                  <span className="text-slate-500">Open space is used by everyone, not just programs.  100 puts the whole cost on programs; 25 to 40 is more defensible.</span></label>
+                <label className="text-xs text-slate-700">Outdoor program hours per year
+                  <input type="number" value={fw.outdoor_hours??""} placeholder={String(Math.round(outdoorHoursBudget))} onChange={e=>setFw("outdoor_hours",e.target.value)} className={inputCls+" w-full mt-1"}/>
+                  <span className="text-slate-500">Blank = hours on programs that run in a park</span></label>
+              </div>
+              <div className="mt-3 rounded px-3 py-2 text-xs grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4" style={{background:"#F8F6F2",color:"#3d2b1a"}}>
+                <div><div className="text-slate-500">Computed land rate</div><div className="font-mono font-bold" style={{color:"#007A99"}}>${fwOutRate.toFixed(2)}/hr</div></div>
+                <div><div className="text-slate-500">In use now</div><div className="font-mono font-bold">{(parseFloat(fyRow.outdoor_rate_per_hr)||0)>0?`$${(parseFloat(fyRow.outdoor_rate_per_hr)||0).toFixed(2)}/hr`:"$3 (same as buildings)"}</div></div>
+                <div className="col-span-2"><div className="text-slate-500">Check</div><div>{fwOutRate>0?`${$(landCost)} × ${fwOutShare}% ÷ ${Math.round(fwOutHours).toLocaleString()} hrs.  Compare with $${(parseFloat(fyRow.facility_rate)||3).toFixed(2)}/hr indoors.`:"Needs the land cost and at least one park program with hours."}</div></div>
+              </div>
+              <div className="flex items-center gap-2 mt-3 flex-wrap">
+                <button onClick={()=>saveRow(fyRow,{proposed_outdoor_rate_per_hr:Math.round(fwOutRate*100)/100})} disabled={!(fwOutRate>0)||saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#00A9CE",color:"#fff",borderRadius:"2px",border:"none"}}>Send ${fwOutRate.toFixed(2)}/hr to step 5 as the proposed land rate</button>
+              </div>
+            </div>
           </Section>
           {/* 1b. Proposed method — side by side preview */}
           <Section step={5} open={!!openSec.proposed} onToggle={()=>toggleSec("proposed")} title={`Try new rates side by side, then adopt · FY ${fySel}`}
             sub="The worksheets in steps 3 and 4 drop their results in here, or type rates yourself.  Blank means same as today.  Turn on the preview and managers see the proposed cost recovery next to today's on the Fee Report, each program's Summary tab and the Pricing tab.  Nothing staff see changes until you click Adopt.">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 items-end">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-6 items-end">
               <label className="text-xs text-slate-700">Overhead (%)
                 <input type="number" step="0.1" value={fyRow.proposed_admin_overhead==null||fyRow.proposed_admin_overhead===""?"":parseFloat((fyRow.proposed_admin_overhead*100).toFixed(1))} placeholder={((parseFloat(fyRow.admin_overhead)||0)*100).toFixed(1)} onChange={e=>updateRow(fySel,"proposed_admin_overhead",e.target.value===""?"":(parseFloat(e.target.value)||0)/100)} className={inputCls+" w-full mt-1"}/></label>
               <label className="text-xs text-slate-700">Facility ($/hr)
                 <input type="number" step="0.01" value={fyRow.proposed_facility_rate??""} placeholder={String(fyRow.facility_rate??3)} onChange={e=>updateRow(fySel,"proposed_facility_rate",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
               <label className="text-xs text-slate-700">Infrastructure ($/hr)
                 <input type="number" step="0.01" value={fyRow.proposed_capital_rate_per_hr??""} placeholder={String(fyRow.capital_rate_per_hr??0)} onChange={e=>updateRow(fySel,"proposed_capital_rate_per_hr",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
+              <label className="text-xs text-slate-700">Land, park programs ($/hr)
+                <input type="number" step="0.01" value={fyRow.proposed_outdoor_rate_per_hr??""} placeholder={String(fyRow.outdoor_rate_per_hr||0)} onChange={e=>updateRow(fySel,"proposed_outdoor_rate_per_hr",e.target.value)} className={inputCls+" w-full mt-1"}/></label>
               <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-2">
                 <input type="checkbox" checked={fyRow.proposed_use_staff_costs!==false} onChange={e=>updateRow(fySel,"proposed_use_staff_costs",e.target.checked)}/>
                 Use loaded staff costs
@@ -9832,7 +9930,7 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
                   if(!window.__adoptConfirm||window.__adoptConfirm!==fySel){window.__adoptConfirm=fySel;flash("Click Adopt again to make the proposed rates the current method for FY "+fySel);return;}
                   window.__adoptConfirm=null;
                   const pc=getFyConfig(fySel,"proposed");
-                  saveRow(fyRow,{admin_overhead:pc.adminOverhead,facility_rate:pc.facilityRate,capital_rate_per_hr:pc.capitalRate,capital_in_total:pc.capitalRate>0?true:!!fyRow.capital_in_total,use_staff_costs:pc.useStaffCosts,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null});
+                  saveRow(fyRow,{admin_overhead:pc.adminOverhead,facility_rate:pc.facilityRate,capital_rate_per_hr:pc.capitalRate,outdoor_rate_per_hr:pc.outdoorRate,capital_in_total:pc.capitalRate>0?true:!!fyRow.capital_in_total,use_staff_costs:pc.useStaffCosts,compare_enabled:false,proposed_admin_overhead:null,proposed_facility_rate:null,proposed_capital_rate_per_hr:null,proposed_outdoor_rate_per_hr:null});
                 }} disabled={saving===fySel} className="text-xs font-bold px-3 py-1.5 disabled:opacity-50" style={{background:"#fff",color:"#E35205",borderRadius:"2px",border:"1px solid #E35205"}}>Adopt proposed as current method</button>
               <span className="text-xs" style={{color:"#8A7A6A"}}>Adopting replaces the current rates for this FY and turns the preview off.  Every program recalculates.</span>
             </div>
@@ -10833,9 +10931,12 @@ function AppInner() {
           supabase.from("fy_config").select("*"),
           supabase.from("staff_costs").select("*"),
           supabase.from("time_standards").select("*"),
+          supabase.from("cap_assets").select("name,kind,park,capital_rate_per_hr,classification,acres").then(r=>r,()=>({data:null})),
+          supabase.from("cap_items").select("id,item_type,location,facility,name,status,priority,install_year,useful_life,repl_year,repl_cost,condition,condition_date,funding_fy,one_for_one").then(r=>r,()=>({data:null})),
+          supabase.from("cap_config").select("key,value").then(r=>r,()=>({data:null})),
         ]),
         timeout.then(()=>{ throw new Error("timeout"); })
-      ]);
+      ]).then(res=>{ const [a,b,c,d,ca,ci,cc]=res; if(ca&&ca.data){_capAssets={};ca.data.forEach(r=>{_capAssets[r.name]=r;});} if(ci&&ci.data){_capItems=ci.data;} if(cc&&cc.data){_capCfg={};cc.data.forEach(r=>{_capCfg[r.key]=r.value;});} return [a,b,c,d]; });
       if(fe) throw fe;
       if(cfgData) {
         _fyConfig = {};
@@ -11122,7 +11223,7 @@ function AppInner() {
               <TimeSurveyTab db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager} onApplied={()=>fetchAll()}/>
             )}
             {tab==="capital"&&effectiveManager&&(
-              <CapitalTab db={supabase} staffName={staffName}/>
+              <CapitalTab db={supabase} staffName={staffName} programs={programs}/>
             )}
           </>
         )}
@@ -11171,6 +11272,40 @@ function capPciBand(p){return p===null?{t:"—",c:"#A09080"}:p<=0.20?{t:"Good",c
 function capInvestScore(years){if(years===null)return 0;return years<=2?4:years<=5?3:years<=10?2:years<=15?1:0;}
 function capTrendScore(a){if(!a.visits_2023||!a.visits_2024)return null;const d=(a.visits_2024-a.visits_2023)/a.visits_2023;return d>=0.10?1:d<=-0.10?3:2;}
 function capWeightedScore(a,weights){let tot=0,filled=0;CIF_CATS.forEach(c=>{const w=parseFloat(weights[c.key])||0;if(w<=0)return;const v=a[c.field];if(v===null||v===undefined||v==="")return;tot+=parseFloat(v)*w;filled++;});return filled===0?null:tot;}
+// Summaries other parts of the app read (Dashboard, Formula Config, Program Review).
+// They work from the lightweight copies loaded with fy_config, so they are available
+// everywhere without the Capital tab being open.
+function capSummary(fy){
+  const thisYear=new Date().getFullYear();
+  const soft=1+(parseFloat(_capCfg.soft_cost_pct)||0);
+  const open=_capItems.filter(capOpen);
+  const req=list=>list.reduce((s,it)=>s+((parseFloat(it.repl_cost)||0)/(it.useful_life>0?it.useful_life:25)),0)*soft;
+  const sum=list=>list.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)*soft;
+  const fac=open.filter(it=>it.item_type==="facility");
+  const backlogItems=open.filter(it=>capIsBacklog(it,thisYear));
+  const asked=fy?open.filter(it=>it.funding_fy===fy):[];
+  return {loaded:_capItems.length>0, requirement:req(open), facilityRequirement:req(fac), replValue:sum(open), backlog:sum(backlogItems), backlogCount:backlogItems.length, ask:sum(asked), facilityAsk:sum(asked.filter(it=>it.item_type==="facility")), askCount:asked.length, pciTarget:parseFloat(_capCfg.pci_target)||15};
+}
+function capItemsAt(name){
+  const a=_capAssets[name]; if(!a) return [];
+  return _capItems.filter(it=>a.kind==="park"?(it.location===name&&!it.facility):(it.facility===name||(it.facility&&it.facility.replace(/ Facility$/,"")===name.replace(/ Facility$/,""))));
+}
+function capSiteSummary(name){
+  if(!_capAssets[name]) return null;
+  const thisYear=new Date().getFullYear();
+  const rules=Array.isArray(_capCfg.criticality_rules)?_capCfg.criticality_rules:CAP_DEFAULT_RULES;
+  const open=capItemsAt(name).filter(capOpen);
+  const rv=open.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
+  const bl=open.filter(it=>capIsBacklog(it,thisYear));
+  const top=[...open].sort((x,y)=>capRisk(y,thisYear,rules)-capRisk(x,thisYear,rules)).slice(0,3).filter(it=>capRisk(it,thisYear,rules)>=8);
+  return {count:open.length, replValue:rv, pci:rv>0?bl.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)/rv:null, backlogCount:bl.length, top};
+}
+// Programs that run at a site, rolled up from the cost recovery side
+function capProgramsAt(programs,name,fy){
+  const list=(programs||[]).filter(p=>p.facility===name&&!p.is_deleted&&!p.is_archived&&(!fy||String(p.year)===String(fy)));
+  const t=list.reduce((a,p)=>{const c=calcCR(p,"act_");const b=calcCR(p,"ant_");const has=c.total>0||c.revenue>0;return {n:a.n+1,withAct:a.withAct+(has?1:0),rev:a.rev+(has?c.revenue:b.revenue),cost:a.cost+(has?c.total:b.total),hours:a.hours+(parseFloat(p.act_facility_hours)||parseFloat(p.ant_facility_hours)||0),enr:a.enr+(has?c.enrollment:b.enrollment),facility:a.facility+(has?c.facility:b.facility),capital:a.capital+(has?c.capital:b.capital)};},{n:0,withAct:0,rev:0,cost:0,hours:0,enr:0,facility:0,capital:0});
+  return {...t,list,cr:t.cost>0?t.rev/t.cost:null,net:t.rev-t.cost};
+}
 function capVehicleScore(it,thisYear){const age=it.install_year?thisYear-it.install_year:0;const life=it.useful_life||10;const cost=parseFloat(it.repl_cost)||1;const s=Math.min(1,age/life)*35+Math.min(1,(parseFloat(it.mileage)||0)/(life*15000))*25+Math.min(1,((parseFloat(it.annual_repair_cost)||0)/cost)/0.15)*30+Math.min(1,(parseFloat(it.downtime_days)||0)/20)*10;return Math.round(s);}
 function CapTile({label,value,sub,color="#5C462B",onClick}){
   return (<div className="rounded p-3" onClick={onClick} style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)",cursor:onClick?"pointer":"default"}}>
@@ -11191,7 +11326,7 @@ const capPri=p=>p===0?{bg:"#FBE3DA",fg:"#9A3A12",t:"0 · Past due"}:p===1?{bg:"#
 const capCondColor=c=>c>=5?"#9A3A12":c===4?"#E35205":c===3?"#8A5E00":c===2?"#4A6B00":"#2F6B2F";
 const capRiskColor=r=>r>=12?"#9A3A12":r>=8?"#E35205":r>=5?"#8A5E00":"#4A6B00";
 
-function CapitalTab({db, staffName=""}){
+function CapitalTab({db, staffName="", programs=[]}){
   const [view,setView]=useState("overview");
   const [assets,setAssets]=useState([]);
   const [items,setItems]=useState([]);
@@ -11226,6 +11361,7 @@ function CapitalTab({db, staffName=""}){
       const e=[a,i,r,h,d,s,c].find(x=>x&&x.error);
       if(e) throw e.error;
       setAssets(a.data||[]); setItems(i.data||[]); setRooms(r.data||[]); setHistory(h.data||[]); setAda(d.data||[]); setAssessment(s.data||[]);
+      _capAssets={}; (a.data||[]).forEach(row=>{_capAssets[row.name]=row;}); _capItems=i.data||[];
       setIssues((iss&&iss.data)||[]); setMaintSites((ms&&ms.data)||[]);
       const next={...cfg};
       (c.data||[]).forEach(row=>{ if(row.value!==null&&row.value!==undefined) next[row.key]=row.value; });
@@ -11233,7 +11369,7 @@ function CapitalTab({db, staffName=""}){
       if(!Array.isArray(next.criticality_rules)) next.criticality_rules=CAP_DEFAULT_RULES;
       if(!Array.isArray(next.condition_scale)) next.condition_scale=CAP_COND_DEFAULT;
       next.pci_target=parseFloat(next.pci_target)||15; next.escalation=parseFloat(next.escalation)||0; next.soft_cost_pct=parseFloat(next.soft_cost_pct)||0;
-      setCfg(next);
+      setCfg(next); _capCfg={...next};
       setLoaded(true);
     }catch(ex){ setErr("Could not load capital data: "+(ex.message||"unknown error")); setLoaded(true); }
   },[db]);  // eslint-disable-line
@@ -11269,17 +11405,17 @@ function CapitalTab({db, staffName=""}){
   async function saveItem(id, patch){
     const {error}=await db.from("cap_items").update({...patch,updated_by:staffName,updated_at:new Date().toISOString()}).eq("id",id);
     if(error){flash("Could not save: "+error.message);return false;}
-    setItems(prev=>prev.map(it=>it.id===id?{...it,...patch}:it)); return true;
+    setItems(prev=>{const n=prev.map(it=>it.id===id?{...it,...patch}:it);_capItems=n;return n;}); return true;
   }
   async function saveAsset(name, patch){
     const {error}=await db.from("cap_assets").update({...patch,updated_at:new Date().toISOString()}).eq("name",name);
     if(error){flash("Could not save: "+error.message);return false;}
-    setAssets(prev=>prev.map(a=>a.name===name?{...a,...patch}:a)); return true;
+    setAssets(prev=>{const n=prev.map(a=>a.name===name?{...a,...patch}:a);_capAssets={};n.forEach(r=>{_capAssets[r.name]=r;});return n;}); return true;
   }
   async function addItem(row){
     const {data,error}=await db.from("cap_items").insert({...row,status:"open",updated_by:staffName}).select().single();
     if(error){flash("Could not add: "+error.message);return;}
-    setItems(prev=>[...prev,data]); flash("Added");
+    setItems(prev=>{const n=[...prev,data];_capItems=n;return n;}); flash("Added");
   }
   async function addHistory(row){
     const {data,error}=await db.from("cap_history").insert({...row,source:"manual",created_by:staffName}).select().single();
@@ -11302,8 +11438,8 @@ function CapitalTab({db, staffName=""}){
     setCfg(prev=>({...prev,[key]:value})); flash("Saved"); return true;
   }
 
-  const subTabs=[["overview","Overview"],["assets","Parks & Facilities"],["hotlist","Hot List"],["fleet","Fleet"],["history","Capital History"],["framework","Framework & Rules"],["acre","Cost per Acre"],["ada","ADA Plan"],["review","Annual Review"]];
-  const shared={db,thisYear,curFY,weights,rules,esc,soft,cfg,parks,facilities,scored,byName,parkScore,items,openItems,backlogItems,rooms,history,ada,assessment,issues,maintSites,itemsFor,pciFor,replValue,backlog,requirement,renewalPerYear,renewalYears,newConstruction,pci,adaOpen,adaCost,staleCount,totalAcres,totalSqft,saveItem,saveAsset,addItem,addHistory,updateHistory,deleteHistory,saveConfig,flash,staffName,selected,setSelected,goto:(v,sel)=>{setView(v);if(sel!==undefined)setSelected(sel);}};
+  const subTabs=[["overview","Overview"],["assets","Parks & Facilities"],["hotlist","Hot List"],["fleet","Fleet"],["history","Capital History"],["framework","Framework & Rules"],["acre","Cost per Acre"],["ada","ADA Plan"],["review","Annual Review"],["import","Import"]];
+  const shared={db,thisYear,curFY,weights,rules,esc,soft,cfg,assets,parks,facilities,scored,byName,parkScore,items,openItems,backlogItems,rooms,history,ada,assessment,issues,maintSites,itemsFor,pciFor,replValue,backlog,requirement,renewalPerYear,renewalYears,newConstruction,pci,adaOpen,adaCost,staleCount,totalAcres,totalSqft,saveItem,saveAsset,addItem,addHistory,updateHistory,deleteHistory,saveConfig,flash,staffName,programs,reload:load,selected,setSelected,goto:(v,sel)=>{setView(v);if(sel!==undefined)setSelected(sel);}};
 
   if(!loaded) return <div className="p-6 text-sm" style={{color:"#A09080"}}>Loading capital data…</div>;
   return (
@@ -11331,6 +11467,7 @@ function CapitalTab({db, staffName=""}){
       {view==="acre"&&<CapPerAcre {...shared}/>}
       {view==="ada"&&<CapAda {...shared}/>}
       {view==="review"&&<CapReview {...shared}/>}
+      {view==="import"&&<CapImport {...shared}/>}
     </div>
   );
 }
@@ -11385,6 +11522,22 @@ function CapOverview(P){
       <CapTile label="Open ADA barriers" value={adaOpen.toLocaleString()} sub={`${capMoneyK(adaCost)} remaining`} onClick={()=>goto("ada")}/>
       <CapTile label="Condition not rated in 3 yrs" value={String(staleCount)} sub={`of ${openItems.length} · ${parks.length} parks, ${capNum(totalAcres)} acres · ${facilities.length} facilities, ${capNum(totalSqft)} sf`} color={staleCount>0?"#8A5E00":"#4A6B00"} onClick={()=>goto("review")}/>
     </div>
+    {(()=>{
+      const nextFY=capYearToFY(capFYtoYear(curFY)+1);
+      const fund=fy=>openItems.filter(it=>it.funding_fy===fy);
+      const sum=l=>l.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)*P.soft;
+      const cur=fund(curFY), nxt=fund(nextFY);
+      const progs=capProgramsAt(P.programs,null,null);
+      const inBuildings=(P.programs||[]).filter(p=>p.facility&&!p.is_deleted&&!p.is_archived).length, total=(P.programs||[]).filter(p=>!p.is_deleted&&!p.is_archived).length;
+      return (
+        <div className="rounded p-3 text-xs flex flex-wrap gap-x-6 gap-y-1 items-center" style={{...capCard,color:"#6B5744"}}>
+          <span><b style={{color:"#3d2b1a"}}>Planned against the requirement.</b></span>
+          <span>FY {curFY}: <b>{capMoneyK(sum(cur))}</b> on {cur.length} funded items</span>
+          <span>FY {nextFY}: <b>{capMoneyK(sum(nxt))}</b> on {nxt.length} items</span>
+          <span>Requirement: <b>{capMoneyK(requirement)}</b> a year{nxt.length>0?<>, so next year's ask is <b style={{color:sum(nxt)>=requirement?"#4A6B00":"#8A5E00"}}>{Math.round(sum(nxt)/requirement*100)}%</b> of it</>:""}</span>
+          <span>Programs with a building or park set: <b>{inBuildings}</b> of {total}{inBuildings<total?<button onClick={()=>goto("assets")} className="ml-1 font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>(set them on each program's form)</button>:""}</span>
+        </div>);
+    })()}
     <div className="grid gap-4 md:grid-cols-2">
       <div className="rounded p-4" style={capCard}>
         <div className="text-sm font-bold mb-1" style={{color:"#3d2b1a"}}>What comes due, next ten years</div>
@@ -11595,7 +11748,33 @@ function CapAssetDetail(P){
         {a.maint_asset_id&&<span>{myIssues.length} work orders in 3 years · {capMoney(repairCost)} labor and parts{cost>0&&repairCost/3/cost>0.10?<b style={{color:"#E35205"}}> · repairs above 10% of replacement value a year</b>:""}</span>}
         {maintSites.length===0&&<span style={{color:"#A09080"}}>(no sites found in the maintenance app)</span>}
       </div>
+      {a.kind==="facility"&&<div className="mt-2 flex items-center gap-2 text-xs flex-wrap" style={{color:"#6B5744"}}>
+        <span className="font-bold" style={{color:"#5C462B"}}>Infrastructure rate for programs here:</span>
+        <input type="number" step="0.25" defaultValue={a.capital_rate_per_hr??""} placeholder={`district rate ${getFyConfig(P.curFY).capitalRate}`} onBlur={e=>{const v=e.target.value===""?null:parseFloat(e.target.value);if(v!==(a.capital_rate_per_hr??null))saveAsset(a.name,{capital_rate_per_hr:v});}} className="text-xs rounded px-2 py-1" style={{...capInput,width:120}}/>
+        <span>$/program hour.  Blank uses the district rate from Formula Config.  {(()=>{const its=itemsFor(a).filter(capOpen);const req=its.reduce((s,it)=>s+((parseFloat(it.repl_cost)||0)/(it.useful_life>0?it.useful_life:25)),0);const pr=capProgramsAt(P.programs,a.name,P.curFY);return req>0?<>This building's own requirement is {capMoney(req)} a year{pr.hours>0?<>; over {Math.round(pr.hours).toLocaleString()} program hours that is <b>${(req/pr.hours).toFixed(2)}/hr</b></>:""}.</>:"";})()}</span>
+      </div>}
     </div>
+
+    {(()=>{
+      const all=capProgramsAt(P.programs,a.name,null); if(all.n===0) return null;
+      const fys=[...new Set(all.list.map(p=>String(p.year)))].sort().reverse();
+      const its=itemsFor(a).filter(capOpen);
+      const req=its.reduce((s,it)=>s+((parseFloat(it.repl_cost)||0)/(it.useful_life>0?it.useful_life:25)),0);
+      return (
+        <div className="rounded overflow-hidden" style={capCard}>
+          <div className="px-4 py-2 text-sm font-bold flex items-center justify-between flex-wrap gap-2" style={{background:"#F8F6F2",color:"#3d2b1a"}}><span>What runs here: {all.n} programs</span><span className="text-xs font-normal" style={{color:"#8A7A6A"}}>From the cost recovery side.  Actuals where entered, otherwise budget.</span></div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
+            <thead><tr style={capThead}><th style={capTd()}>FY</th><th style={capTd(true)}>Programs</th><th style={capTd(true)}>Hours</th><th style={capTd(true)}>Enrolled</th><th style={capTd(true)}>Revenue</th><th style={capTd(true)}>Full cost</th><th style={capTd(true)}>Cost recovery</th><th style={capTd(true)}>Net</th><th style={capTd(true)}>Facility + infra carried</th></tr></thead>
+            <tbody>{fys.map(fy=>{const t=capProgramsAt(P.programs,a.name,fy);return (
+              <tr key={fy} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}>
+                <td style={capTd(false,{fontWeight:700})}>{fy}</td><td style={capTd(true)}>{t.n}</td><td style={capTd(true)}>{Math.round(t.hours).toLocaleString()}</td><td style={capTd(true)}>{t.enr.toLocaleString()}</td><td style={capTd(true)}>{capMoney(t.rev)}</td><td style={capTd(true)}>{capMoney(t.cost)}</td><td style={capTd(true,{fontWeight:700,color:t.cr===null?"#A09080":t.cr>=1?"#4A6B00":"#E35205"})}>{t.cr===null?"—":`${Math.round(t.cr*100)}%`}</td><td style={capTd(true,{color:t.net>=0?"#4A6B00":"#E35205"})}>{capMoney(t.net)}</td><td style={capTd(true)}>{capMoney(t.facility+t.capital)}</td>
+              </tr>);})}</tbody>
+          </table>
+          <div className="px-4 py-2 text-xs" style={{color:"#6B5744",borderTop:"1px solid rgba(92,70,43,0.08)"}}>
+            {req>0?<>Keeping this {a.kind==="park"?"park":"building"} up takes about <b>{capMoney(req)}</b> a year ({its.length} assets, cost ÷ useful life).  {(()=>{const t=capProgramsAt(P.programs,a.name,fys[0]);if(!t||t.n===0)return null;return t.net>=req?<>In FY {fys[0]} the programs here cleared <b>{capMoney(t.net)}</b> after full cost, enough to cover it.</>:t.net>0?<>In FY {fys[0]} the programs here cleared <b>{capMoney(t.net)}</b> after full cost, {Math.round(t.net/req*100)}% of it.</>:<>In FY {fys[0]} the programs here ran <b>{capMoney(Math.abs(t.net))}</b> short of full cost, so none of it is covered by what runs here.</>;})()}</>:"No replacement costs on this site's assets yet, so there is no requirement to compare against."}
+          </div>
+        </div>);
+    })()}
 
     {a.kind==="park"&&(
       <div className="rounded p-4" style={capCard}>
@@ -11654,9 +11833,15 @@ function CapAssetDetail(P){
       <div className="px-4 py-2 text-sm font-bold" style={{background:"#F8F6F2",color:"#3d2b1a"}}>Capital history ({myHist.length}) · {capMoneyK(histTotal)}</div>
       {myHist.length===0?<div className="p-4 text-xs" style={{color:"#A09080"}}>Nothing recorded yet.  Add entries on the Capital History tab.</div>:
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
-        <thead><tr style={capThead}><th style={capTd()}>FY</th><th style={capTd()}>Project</th><th style={capTd()}>Facility</th><th style={capTd(true)}>Total</th></tr></thead>
-        <tbody>{[...myHist].sort((x,y)=>x.fy.localeCompare(y.fy)).map(h=>(
-          <tr key={h.id} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}><td style={capTd(false,{fontWeight:600})}>{h.fy}</td><td style={capTd()}>{h.description}{h.new_construction?<span className="text-xs ml-1" style={{color:"#A09080"}}>(new construction)</span>:null}{h.notes?<div className="text-xs" style={{color:"#A09080"}}>{h.notes}</div>:null}</td><td style={capTd(false,{color:"#6B5744"})}>{h.facility||""}</td><td style={capTd(true)}>{capMoney(h.total)}</td></tr>))}</tbody>
+        <thead><tr style={capThead}><th style={capTd()}>FY</th><th style={capTd()}>Project</th><th style={capTd()}>Facility</th><th style={capTd(true)}>Total</th><th style={capTd()}>Did it pay?  Programs here, 2 yrs before → 2 yrs after</th></tr></thead>
+        <tbody>{[...myHist].sort((x,y)=>x.fy.localeCompare(y.fy)).map(h=>{
+          const y=capFYtoYear(h.fy);const span=ys=>ys.map(capYearToFY);const before=span([y-2,y-1]),after=span([y+1,y+2]);
+          const agg=fys=>{const t=fys.map(f=>capProgramsAt(P.programs,a.name,f)).filter(t=>t.n>0);if(!t.length)return null;const n=t.length;return {yrs:n,enr:t.reduce((s,x)=>s+x.enr,0)/n,rev:t.reduce((s,x)=>s+x.rev,0)/n,cr:(()=>{const c=t.reduce((s,x)=>s+x.cost,0),r=t.reduce((s,x)=>s+x.rev,0);return c>0?r/c:null;})()};};
+          const b=agg(before),af=agg(after);
+          const pct=(x,yv)=>x>0?`${yv>=x?"+":""}${Math.round((yv-x)/x*100)}%`:"";
+          return (
+          <tr key={h.id} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}><td style={capTd(false,{fontWeight:600})}>{h.fy}</td><td style={capTd()}>{h.description}{h.new_construction?<span className="text-xs ml-1" style={{color:"#A09080"}}>(new construction)</span>:null}{h.notes?<div className="text-xs" style={{color:"#A09080"}}>{h.notes}</div>:null}</td><td style={capTd(false,{color:"#6B5744"})}>{h.facility||""}</td><td style={capTd(true)}>{capMoney(h.total)}</td>
+            <td style={capTd(false,{fontSize:"12px",color:"#6B5744"})}>{b&&af?<>Enrolled {Math.round(b.enr).toLocaleString()} → {Math.round(af.enr).toLocaleString()} <b style={{color:af.enr>=b.enr?"#4A6B00":"#E35205"}}>{pct(b.enr,af.enr)}</b> · revenue {capMoneyK(b.rev)} → {capMoneyK(af.rev)} <b style={{color:af.rev>=b.rev?"#4A6B00":"#E35205"}}>{pct(b.rev,af.rev)}</b>{b.cr!==null&&af.cr!==null?<> · CR {Math.round(b.cr*100)}% → {Math.round(af.cr*100)}%</>:""}<div style={{color:"#A09080"}}>yearly averages, {b.yrs} yr before / {af.yrs} yr after</div></>:<span style={{color:"#A09080"}}>{y+1>new Date().getFullYear()?"too soon to tell":"no program data on both sides (programs need this site set as where they run)"}</span>}</td></tr>);})}</tbody>
       </table>}
     </div>
 
@@ -12029,12 +12214,13 @@ function CapReview(P){
   const steps=[
     ["inventory","Walk the inventory: every asset still exists, new ones added, removed ones marked removed with a reason"],
     ["condition","Rate condition on every asset (at least everything not rated in three years), with the date"],
-    ["placer","Reload Placer visits and population for every park"],
-    ["ada","Reload open ADA counts from the transition plan"],
-    ["history","Enter the year's completed capital projects in Capital History, marking new construction"],
+    ["placer","Reload Placer visits and population for every park (Import tab, Parks and facilities)"],
+    ["ada","Reload open ADA counts from the transition plan (Import tab)"],
+    ["history","Enter the year's completed capital projects in Capital History (or the Import tab), marking new construction"],
     ["acre","Enter the land maintenance cost and parks FTEs for the year on Cost per Acre"],
     ["fleet","Update mileage, repairs and downtime on every vehicle"],
     ["weights","Review framework weights and criticality rules with the parks director"],
+    ["programs","Check every program has a building or park set as where it runs (program form)"],
     ["board","Print State of our Assets and take it to the board"],
   ];
   const state=(cfg[key]&&typeof cfg[key]==="object")?cfg[key]:{};
@@ -12057,6 +12243,126 @@ function CapReview(P){
       <CapTile label="Assets with no replacement cost" value={String(openItems.filter(it=>!(parseFloat(it.repl_cost)>0)).length)} sub="not counted in any total" color="#5C462B" onClick={()=>goto("hotlist")}/>
       <CapTile label="Assets with no useful life" value={String(openItems.filter(it=>!(it.useful_life>0)).length)} sub="requirement assumes 25 years for these" color="#5C462B"/>
     </div>
+  </div>);
+}
+
+
+// ─── Capital: CSV import (yearly bulk updates without a code change) ──────────
+function capParseCSV(text){
+  const rows=[];let row=[],cell="",q=false;
+  for(let i=0;i<text.length;i++){const ch=text[i];
+    if(q){ if(ch==='"'){ if(text[i+1]==='"'){cell+='"';i++;} else q=false; } else cell+=ch; }
+    else if(ch==='"') q=true;
+    else if(ch===','){row.push(cell);cell="";}
+    else if(ch==='\n'||ch==='\r'){ if(ch==='\r'&&text[i+1]==='\n') i++; row.push(cell);rows.push(row);row=[];cell=""; }
+    else cell+=ch;
+  }
+  if(cell!==""||row.length){row.push(cell);rows.push(row);}
+  const nonEmpty=rows.filter(r=>r.some(c=>String(c).trim()!==""));
+  if(!nonEmpty.length) return {headers:[],rows:[]};
+  const headers=nonEmpty[0].map(h=>String(h).trim().toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,""));
+  return {headers,rows:nonEmpty.slice(1).map(r=>{const o={};headers.forEach((h,i)=>{o[h]=r[i]!==undefined?String(r[i]).trim():"";});return o;})};
+}
+const CAP_IMPORT_TARGETS={
+  items:{label:"Asset inventory (hot list)",key:["location","name"],
+    cols:{location:["location","park","site"],facility:["facility","building"],name:["name","asset","item","amenity"],item_type:["item_type","type"],priority:["priority","pri"],install_year:["install_year","installed","year_installed","year"],useful_life:["useful_life","life","life_years"],repl_cost:["repl_cost","replacement_cost","cost","replacement_cost_today"],repl_year:["repl_year","replacement_year","replace_by"],condition:["condition","condition_1_5","rating"],condition_date:["condition_date","rated_on"],condition_by:["condition_by","rated_by"],funding_fy:["funding_fy","fund_fy","fy"],status:["status"],notes:["notes","note","comments"]},
+    nums:["priority","install_year","useful_life","repl_cost","repl_year","condition"],
+    help:"One row per asset.  Needs location and name; matches existing assets on those two (case does not matter) and updates the columns you include, adds rows it cannot match.  Optional columns: facility, item_type (amenity, facility, vehicle), priority 0 to 3, install_year, useful_life, repl_cost, repl_year, condition 1 to 5, condition_date, condition_by, funding_fy, status, notes."},
+  assets:{label:"Parks and facilities (visits, population, ADA, scores)",key:["name"],
+    cols:{name:["name","park","facility","site"],visits_2023:["visits_2023","2023_visits"],visits_2024:["visits_2024","2024_visits","visits"],pg_visits_2024:["pg_visits_2024","playground_visits_2024"],service_pop:["service_pop","population","service_population"],ada_open:["ada_open","open_ada","ada"],acres:["acres"],sqft:["sqft","square_feet"],amenity_count:["amenity_count","amenities"],score_visits:["score_visits"],score_amenities:["score_amenities"],score_population:["score_population"],score_school:["score_school"],score_condition:["score_condition"],score_ada:["score_ada"],equity_score:["equity_score","equity"],capital_rate_per_hr:["capital_rate_per_hr","infrastructure_rate"]},
+    nums:["visits_2023","visits_2024","pg_visits_2024","service_pop","ada_open","acres","sqft","amenity_count","score_visits","score_amenities","score_population","score_school","score_condition","score_ada","equity_score","capital_rate_per_hr"],
+    help:"One row per park or facility.  Needs name, matched to the Capital tab's names exactly (case does not matter).  Rows that do not match are listed and skipped, never added.  Include only the columns you are updating: visits_2023, visits_2024, service_pop, ada_open, acres, sqft, amenity_count, the six score_ columns, equity_score."},
+  history:{label:"Capital history (completed projects)",key:null,
+    cols:{fy:["fy","fiscal_year","year"],facility:["facility","building"],location:["location","park","site"],description:["description","project","name"],total:["total","amount","cost"],new_construction:["new_construction","new"],notes:["notes","note"]},
+    nums:["total"],
+    help:"One row per project.  Needs fy (like 25-26), description, total, and a facility or location name from the Capital tab.  Every row is added; nothing is matched or replaced, so do not re upload a file you already loaded."},
+};
+function CapImport(P){
+  const {db,staffName,items,assets,flash,reload}=P;
+  const [target,setTarget]=useState("items");
+  const [text,setText]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [result,setResult]=useState(null);
+  const T=CAP_IMPORT_TARGETS[target];
+  const parsed=useMemo(()=>text?capParseCSV(text):{headers:[],rows:[]},[text]);
+  const colMap=useMemo(()=>{const m={};Object.entries(T.cols).forEach(([field,alts])=>{const h=parsed.headers.find(h=>alts.includes(h));if(h)m[field]=h;});return m;},[parsed,T]);
+  const norm=v=>String(v||"").trim().toLowerCase();
+  const assetByName=useMemo(()=>{const m={};assets.forEach(a=>{m[norm(a.name)]=a;});return m;},[assets]);
+  const itemByKey=useMemo(()=>{const m={};items.forEach(it=>{m[norm(it.location)+"|"+norm(it.name)]=it;});return m;},[items]);
+  const plan=useMemo(()=>{
+    const out={update:[],insert:[],skip:[],fields:Object.keys(colMap)};
+    if(!parsed.rows.length) return out;
+    const toRow=r=>{const o={};Object.entries(colMap).forEach(([f,h])=>{let v=r[h];if(v==="")return;if(T.nums.includes(f)){v=parseFloat(String(v).replace(/[$,]/g,""));if(isNaN(v))return;}if(f==="new_construction")v=/^(y|yes|true|1|x)$/i.test(String(v));o[f]=v;});return o;};
+    parsed.rows.forEach((r,i)=>{
+      const o=toRow(r);
+      if(target==="items"){
+        if(!o.location||!o.name){out.skip.push({i,why:"missing location or name"});return;}
+        if(!assetByName[norm(o.location)]&&norm(o.location)!=="fleet"){out.skip.push({i,why:`location "${o.location}" is not a park on the Capital tab`});return;}
+        if(o.facility&&!assetByName[norm(o.facility)]){out.skip.push({i,why:`facility "${o.facility}" is not on the Capital tab`});return;}
+        o.location=assetByName[norm(o.location)]?.name||o.location; if(o.facility)o.facility=assetByName[norm(o.facility)].name;
+        if(o.item_type&&!["amenity","facility","vehicle"].includes(o.item_type.toLowerCase())){out.skip.push({i,why:`item_type "${o.item_type}" must be amenity, facility or vehicle`});return;}
+        if(o.item_type)o.item_type=o.item_type.toLowerCase();
+        if(o.condition!==undefined&&(o.condition<1||o.condition>5)){out.skip.push({i,why:"condition must be 1 to 5"});return;}
+        if(o.condition!==undefined&&!o.condition_date)o.condition_date=new Date().toISOString().slice(0,10);
+        if(o.condition!==undefined&&!o.condition_by)o.condition_by=staffName;
+        const ex=itemByKey[norm(o.location)+"|"+norm(o.name)];
+        if(ex)out.update.push({i,id:ex.id,o,name:o.name,loc:o.location}); else {if(!o.item_type)o.item_type=o.facility?"facility":"amenity";if(!o.repl_year&&o.install_year&&o.useful_life)o.repl_year=o.install_year+o.useful_life;out.insert.push({i,o,name:o.name,loc:o.location});}
+      } else if(target==="assets"){
+        if(!o.name){out.skip.push({i,why:"missing name"});return;}
+        const ex=assetByName[norm(o.name)]; if(!ex){out.skip.push({i,why:`"${o.name}" is not on the Capital tab`});return;}
+        const {name,...patch}=o; if(!Object.keys(patch).length){out.skip.push({i,why:"nothing to update"});return;}
+        out.update.push({i,id:ex.name,o:patch,name:ex.name});
+      } else {
+        if(!o.fy||!o.description||!(o.total>0)){out.skip.push({i,why:"needs fy, description and total"});return;}
+        if(!/^\d{2}-\d{2}$/.test(o.fy)){out.skip.push({i,why:`fy "${o.fy}" should look like 25-26`});return;}
+        const site=assetByName[norm(o.facility)]||assetByName[norm(o.location)];
+        if(!site){out.skip.push({i,why:"facility or location not on the Capital tab"});return;}
+        o.facility=site.kind==="facility"?site.name:null; o.location=site.kind==="park"?site.name:(site.park||null);
+        out.insert.push({i,o,name:o.description,loc:site.name});
+      }
+    });
+    return out;
+  },[parsed,colMap,target,assetByName,itemByKey,T,staffName]);
+  async function apply(){
+    setBusy(true);setResult(null);
+    let done=0,failed=0,firstErr="";
+    const table=target==="items"?"cap_items":target==="assets"?"cap_assets":"cap_history";
+    const stamp=target==="history"?{source:"manual",created_by:staffName}:{updated_at:new Date().toISOString(),...(target==="items"?{updated_by:staffName}:{})};
+    for(const u of plan.update){const {error}=await db.from(table).update({...u.o,...stamp}).eq(target==="assets"?"name":"id",u.id);if(error){failed++;firstErr=firstErr||error.message;}else done++;}
+    for(let i=0;i<plan.insert.length;i+=50){const chunk=plan.insert.slice(i,i+50).map(u=>({...u.o,...stamp,...(target==="items"?{status:"open"}:{})}));const {error}=await db.from(table).insert(chunk);if(error){failed+=chunk.length;firstErr=firstErr||error.message;}else done+=chunk.length;}
+    setBusy(false);setResult({done,failed,firstErr});
+    if(done>0){flash(`${done} rows loaded`);if(reload)reload();}
+  }
+  const missingKey=T.key?T.key.filter(k=>!colMap[k]):[];
+  return (<div className="space-y-3">
+    <div className="rounded p-4" style={capCard}>
+      <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Import a spreadsheet</div>
+      <div className="text-xs mt-1 mb-3" style={{color:"#6B5744"}}>For the yearly bulk updates: new Placer visits, a refreshed asset list, the ADA plan, the year's completed projects.  Save the sheet as CSV (File → Save As → CSV in Excel), upload it here, check the preview, then load.  Column names are matched loosely; the help text under each target lists what it accepts.  Day to day edits are quicker on the other tabs.</div>
+      <div className="flex gap-1 flex-wrap mb-3">{Object.entries(CAP_IMPORT_TARGETS).map(([k,v])=><button key={k} onClick={()=>{setTarget(k);setResult(null);}} className="text-xs font-bold px-3 py-1.5 rounded" style={target===k?{background:"#5C462B",color:"#fff"}:capBtn(false)}>{v.label}</button>)}</div>
+      <div className="text-xs mb-3 rounded p-2" style={{background:"#F8F6F2",color:"#6B5744"}}>{T.help}</div>
+      <div className="flex items-center gap-3 flex-wrap">
+        <input type="file" accept=".csv,text/csv" onChange={e=>{const f=e.target.files&&e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=ev=>{setText(String(ev.target.result||""));setResult(null);};rd.readAsText(f);}} className="text-xs"/>
+        <span className="text-xs" style={{color:"#A09080"}}>or paste below</span>
+      </div>
+      <textarea value={text} onChange={e=>{setText(e.target.value);setResult(null);}} placeholder="location,name,condition,repl_cost&#10;Willow Stream Park,Playground (5-12),4,300000" className="text-xs rounded p-2 w-full mt-2 font-mono" style={{...capInput,minHeight:90}}/>
+    </div>
+    {parsed.rows.length>0&&<div className="rounded p-4 space-y-2" style={capCard}>
+      <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Preview: {parsed.rows.length} rows</div>
+      <div className="text-xs" style={{color:"#6B5744"}}>Columns recognized: {plan.fields.length?plan.fields.map(f=><span key={f} className="px-1.5 py-0.5 rounded mr-1" style={{background:"#EEF5E0",color:"#4A6B00"}}>{f}</span>):"none"}  {parsed.headers.filter(h=>!Object.values(colMap).includes(h)).length>0&&<span>Ignored: {parsed.headers.filter(h=>!Object.values(colMap).includes(h)).join(", ")}</span>}</div>
+      {missingKey.length>0&&<div className="text-xs font-bold" style={{color:"#E35205"}}>Missing required column{missingKey.length>1?"s":""}: {missingKey.join(", ")}</div>}
+      <div className="grid grid-cols-3 gap-2">
+        <CapTile label="Will update" value={String(plan.update.length)} color="#007A99"/>
+        <CapTile label="Will add" value={String(plan.insert.length)} color={plan.insert.length>0&&target==="items"?"#8A5E00":"#4A6B00"}/>
+        <CapTile label="Skipped" value={String(plan.skip.length)} color={plan.skip.length>0?"#E35205":"#4A6B00"}/>
+      </div>
+      {plan.skip.length>0&&<div className="text-xs rounded p-2" style={{background:"#FBE3DA",color:"#9A3A12",maxHeight:140,overflow:"auto"}}>{plan.skip.slice(0,40).map(sk=><div key={sk.i}>Row {sk.i+2}: {sk.why}</div>)}{plan.skip.length>40&&<div>… and {plan.skip.length-40} more</div>}</div>}
+      {plan.insert.length>0&&target==="items"&&<div className="text-xs" style={{color:"#8A5E00"}}>New assets to add: {plan.insert.slice(0,12).map(u=>`${u.name} (${u.loc})`).join("; ")}{plan.insert.length>12?` … and ${plan.insert.length-12} more`:""}.  If these should have matched existing rows, fix the spelling in the sheet first.</div>}
+      <div className="flex items-center gap-2">
+        <button onClick={apply} disabled={busy||missingKey.length>0||(plan.update.length+plan.insert.length)===0} className="text-xs font-bold px-3 py-1.5 rounded" style={{...capBtn(true),opacity:busy||missingKey.length>0||(plan.update.length+plan.insert.length)===0?0.5:1}}>{busy?"Loading…":`Load ${plan.update.length+plan.insert.length} rows`}</button>
+        <button onClick={()=>{setText("");setResult(null);}} className="text-xs font-bold px-3 py-1.5 rounded" style={capBtn(false)}>Clear</button>
+        {result&&<span className="text-xs" style={{color:result.failed?"#E35205":"#4A6B00"}}>{result.done} loaded{result.failed?`, ${result.failed} failed: ${result.firstErr}`:""}</span>}
+      </div>
+    </div>}
   </div>);
 }
 
