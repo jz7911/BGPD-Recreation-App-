@@ -1145,7 +1145,7 @@ function CostPanel({px,p,set,isManager=false}) {
         <div className="text-xs font-bold uppercase tracking-widest" style={{color:isAnt?"#00A9CE":"#64748b"}}>Calculated Results</div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-sm">
           {[["Total Costs",dollar(c.direct)],["Admin Overhead (10%)",dollar(c.ao)],["Allocated FT Staff",dollar(c.ftStaff)],
-            [c.outdoor&&c.facRateUsed!==FACILITY_COST_PER_HR?"Allocated Land":"Allocated Facility",dollar(c.facility)],
+            [c.outdoor&&c.facRateUsed!==FACILITY_COST_PER_HR?"Allocated Land":"Allocated Utilities",dollar(c.facility)],
             ...(p.facility?[[c.capitalInTotal?"Infrastructure":"Infrastructure (not in total)",c.capRateUsed>0?dollar(c.capital):"—"]]:[]),
             ["Total Program Cost",dollar(c.total)],["Fill Rate",pct(c.fillRate)]].map(([l,v])=>(
             <div key={l}><div className={`text-xs ${lc}`}>{l}</div><div className={`font-bold ${vc2}`}>{v}</div></div>
@@ -3962,7 +3962,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
               {p.facility&&(()=>{const cr=calcCR(p,hasActuals?"act_":"ant_");return (<>
                 <div className="rounded px-4 py-2.5 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#6B5744"}}>
                   <span className="font-bold" style={{color:"#5C462B"}}>Where it runs: {p.facility}{cr.roomCalc?` · ${cr.roomCalc.label}`:p.room?` · ${p.room==="WHOLE"?"whole building":p.room}`:""}</span>
-                  <span>{cr.outdoor&&cr.facRateUsed!==FACILITY_COST_PER_HR?"land":"facility"} ${cr.facRateUsed}/hr: {dollar(Math.round(cr.facility))}</span>
+                  <span>{cr.outdoor&&cr.facRateUsed!==FACILITY_COST_PER_HR?"land":"utilities"} ${cr.facRateUsed}/hr: {dollar(Math.round(cr.facility))}</span>
                   {cr.capRateUsed>0?<span>infrastructure ${cr.capRateUsed}/hr: <b>{dollar(Math.round(cr.capital))}</b>{cr.capitalInTotal?" (in total cost)":" (shown alongside, not in cost recovery yet)"}</span>:<span>infrastructure: {p.room?"no hours open on the Capital tab for this building yet":"pick a room on Program Info to apply a rate"}</span>}
                 </div>
                 {!cr.capitalInTotal&&cr.capital>0&&(
@@ -5982,7 +5982,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
               {form.is_quarterly&&(
                 <div className="col-span-2 sm:col-span-4 rounded-lg border border-blue-200 p-4 space-y-3" style={{background:"#F0F7FF"}}>
                   <div className="text-xs font-bold text-blue-800 uppercase tracking-widest mb-1">Cost Breakdown Calculator</div>
-                  <div className="text-xs text-blue-700 mb-2">{matchedProgram?"Loaded from the program record's actuals to date.  Change a line only if this period's figures differ.  ":"Enter costs for this period.  "}Overhead ({Math.round(getFyConfig(reviewFyKey(form.fy)).adminOverhead*100)}%) and facility charges (${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr) are added automatically.</div>
+                  <div className="text-xs text-blue-700 mb-2">{matchedProgram?"Loaded from the program record's actuals to date.  Change a line only if this period's figures differ.  ":"Enter costs for this period.  "}Overhead ({Math.round(getFyConfig(reviewFyKey(form.fy)).adminOverhead*100)}%) and allocated utilities (${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr) are added automatically.</div>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     {[["Personnel ($)","personnel"],["Commodities ($)","commodities"],["Contractuals ($)","contractuals"],["Other Cost 1 ($)","other1"],["Other Cost 2 ($)","other2"]].map(([label,key])=>(
                       <div key={key} className="flex flex-col gap-1">
@@ -6017,7 +6017,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
                       <div className="rounded bg-white border border-blue-100 px-3 py-2 text-xs text-slate-700 flex flex-wrap gap-4 items-center mt-1">
                         <span>Direct: <b>${direct.toLocaleString()}</b></span>
                         <span>+ Overhead ({ovPct}%): <b>${overhead.toLocaleString()}</b></span>
-                        {facility>0&&<span>+ Facility: <b>${facility.toLocaleString()}</b></span>}
+                        {facility>0&&<span>+ Utilities: <b>${facility.toLocaleString()}</b></span>}
                         {staff>0&&<span>+ FT staff: <b>${staff.toLocaleString()}</b></span>}
                         <span className="font-bold text-blue-800">= Total: ${total.toLocaleString()}</span>
                         {inSync
@@ -7048,7 +7048,7 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
           <Line label="Direct costs" calc={`personnel ${$(d.personnel)} + commodities ${$(d.commodities)} + contractuals ${$(d.contractuals)}${d.other1?` + other ${$(d.other1)}`:""}${d.other2?` + other 2 ${$(d.other2)}`:""}${d.clubhouse?` + clubhouse ${$(d.clubhouse)}`:""}`} value={$(cr.direct)}/>
           <Line label={`+ Admin overhead (${pc(cfg.adminOverhead).replace(".0","")})`} calc={`${$(cr.direct)} × ${cfg.adminOverhead}`} value={$(cr.ao)}/>
           <Line label="+ FT staff allocation" calc={ftCalc} value={$(cr.ftStaff)}/>
-          <Line label={cr.outdoor&&cfg.outdoorRate>0?"+ Land charge (park program)":"+ Facility charge"} calc={`${pa.act_facility_hours||0} hrs × $${cr.facRateUsed}/hr${cr.site?` · ${cr.site}`:""}`} value={$(cr.facility)}/>
+          <Line label={cr.outdoor&&cfg.outdoorRate>0?"+ Land charge (park program)":"+ Allocated utilities"} calc={`${pa.act_facility_hours||0} hrs × $${cr.facRateUsed}/hr${cr.site?` · ${cr.site}`:""}`} value={$(cr.facility)}/>
           {cr.capRateUsed>0&&<Line label={cr.capitalInTotal?"+ Infrastructure reinvestment":"Infrastructure reinvestment (shown, not in total)"} calc={cr.roomCalc?`${pa.act_facility_hours||0} hrs × $${cr.capRateUsed}/hr (${cr.roomCalc.label}, ${(cr.roomCalc.share*100).toFixed(1)}% of ${cr.site} × $${(cr.roomCalc.rate/cr.roomCalc.share).toFixed(2)}/hr building rate)`:`${pa.act_facility_hours||0} hrs × $${cr.capRateUsed}/hr${cr.capRateUsed!==cfg.capitalRate?" (this building's rate)":""}`} value={$(cr.capital)}/>}
           <Line label={cr.capRateUsed>0&&!cr.capitalInTotal?"= Total operating cost":"= Total cost"} value={$(cr.total)} bold/>
           {cr.capRateUsed>0&&!cr.capitalInTotal&&<Line label="With capital" calc={`CR with capital ${pc(cr.crPctWithCapital)}`} value={$(cr.totalWithCapital)}/>}
@@ -7072,7 +7072,7 @@ function FeeMathPanel({p, cr, target, currentFee, revPerPart, suggestedFee, sugR
           <div className="flex flex-wrap gap-x-4 gap-y-0.5">
             <span>Overhead {pc(pcfg.adminOverhead).replace(".0","")}: <b>{$(prop.ao)}</b></span>
             <span>FT staff{pcfg.useStaffCosts?" at loaded cost":""}: <b>{$(prop.ftStaff)}</b></span>
-            <span>{prop.outdoor&&pcfg.outdoorRate>0?"Land":"Facility"} ${prop.facRateUsed}/hr: <b>{$(prop.facility)}</b></span>
+            <span>{prop.outdoor&&pcfg.outdoorRate>0?"Land":"Utilities"} ${prop.facRateUsed}/hr: <b>{$(prop.facility)}</b></span>
             {prop.capRateUsed>0&&<span>Infrastructure ${prop.capRateUsed}/hr: <b>{$(prop.capital)}</b></span>}
             <span>Total: <b>{$(prop.total)}</b></span>
             <span>CR: <b>{pc(prop.crPct)}</b> vs {pc(cr.crPct)} today</span>
@@ -8259,7 +8259,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                 {step:"1",label:"Direct Costs",color:"#5C462B",desc:"Personnel + Commodities + Contractuals + two custom cost lines (labeled per program). These are costs you enter directly on the program form."},
                 {step:"2",label:"Admin Overhead (10%)",color:"#64748b",desc:"10% of direct costs is added automatically to account for district-level administrative support. You don't enter this — it's always applied."},
                 {step:"3",label:"Allocated FT Staff Cost",color:"#ffffff",desc:"$97,700 × the program's workload %. This represents the portion of a full-time staff salary attributed to managing this program. If no Program Type is selected, this is $0 — which understates the real cost."},
-                {step:"4",label:"Allocated Facility Cost",color:"#84BD00",desc:"$3/hr × the number of facility hours entered. This covers the shared cost of using district space."},
+                {step:"4",label:"Allocated Utilities",color:"#84BD00",desc:"$3/hr × the hours the program runs. This is the measured cost of heat, lights and water for the room."},
               ].map(r=>(
                 <div key={r.step} className="flex gap-3 p-3 rounded-lg bg-slate-50 border border-slate-100">
                   <div className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-black shrink-0 mt-0.5" style={{backgroundColor:r.color}}>{r.step}</div>
@@ -8271,7 +8271,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
               ))}
             </div>
             <div className="mt-4 p-3 rounded-lg bg-slate-800 text-slate-100 font-mono text-xs">
-              Total Cost = Direct + (Direct × 10%) + ($97,700 × Workload%) + ($3 × Facility Hrs)
+              Total Cost = Direct + (Direct × 10%) + ($97,700 × Workload%) + ($3 × Hours the program runs)
             </div>
           </GuideSection>
 
@@ -9205,7 +9205,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                         {n:"1",label:"Your Direct Costs",text:"Personnel + Commodities + Contractuals + custom cost lines. These are numbers you entered."},
                         {n:"2",label:"Admin Overhead (10%)",text:"Added automatically. Covers district-level administrative support. You don't enter this."},
                         {n:"3",label:"FT Staff Cost",text:"$97,700 × your Program Type percentage. This is your salary allocated to the program based on how complex it is to manage."},
-                        {n:"4",label:"Facility Cost",text:"$3/hour × the facility hours you entered. Covers the cost of using district space."},
+                        {n:"4",label:"Allocated Utilities",text:"$3/hour × the hours the program runs. Covers heat, lights and water for the room."},
                       ].map(r=>(
                         <div key={r.n} className="flex gap-3 p-3 rounded-lg bg-slate-50 border border-slate-100">
                           <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-xs font-black shrink-0" style={{background:"#00A9CE"}}>{r.n}</div>
@@ -9500,7 +9500,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                     {q:"The Needs Attention queue shows too many programs — can I limit it?",a:"The queue shows all programs with Needs Redesign or Monitor status with no cap. It's sorted Needs Redesign first, then Monitor, each group by lowest fill rate. Use the staff and area filters at the top of the dashboard to scope it down to a specific team or area."},
                     {q:"How do I override the workload % for a specific program?",a:"In admin view, open the program form and go to the Budgeted or Actuals tab. The workload % field shows the program type default — click into it, delete the number, type whatever % feels right, and tab away. It saves immediately. Staff see this field as read-only."},
                     {q:"What's the difference between the FT Staff Allocation panel and the Workload section?",a:"The FT Staff Allocation panel (always visible at the top of the Manager Dashboard) shows total allocated FT salary cost across the portfolio vs. the 60% target — it's the portfolio-level view. The Workload section in the dashboard is a per-program breakdown showing which programs are consuming the most staff time."},
-                    {q:"What's the difference between the Dashboard Net P/(L) and what I see in the Admin Fund Performance tab?",a:"The Dashboard P/(L) is at the program-cost level — it includes allocated FT staff cost, overhead, and facility charges. The Fund Performance tab tracks actual fund-level revenue and expenses from your financial system. They measure different things and will not match."},
+                    {q:"What's the difference between the Dashboard Net P/(L) and what I see in the Admin Fund Performance tab?",a:"The Dashboard P/(L) is at the program-cost level — it includes allocated FT staff cost, overhead, and allocated utilities. The Fund Performance tab tracks actual fund-level revenue and expenses from your financial system. They measure different things and will not match."},
                   ].map((r,i)=>(
                     <div key={i} className="rounded-lg border border-slate-200 overflow-hidden">
                       <div className="px-4 py-3 bg-slate-50 text-sm font-semibold text-slate-800 border-b border-slate-100">{r.q}</div>
@@ -9926,14 +9926,14 @@ function FYConfigPanel({db,isManager,programs=[],staffName="",onChanged}){
           <button onClick={()=>saveRow(fyRow,{capital_in_total:!on})} disabled={saving===fySel} className="text-xs font-bold px-4 py-2 rounded text-white shrink-0 disabled:opacity-50" style={{background:on?"#8A5E00":"#4A6B00"}}>{on?"Turn off for FY "+fySel:"Turn on for FY "+fySel}</button>
         </div>);})()}
 
-      <Section step={1} title="Rates in use now, by fiscal year" sub="These four rates drive every cost recovery number in the app.  Default FT salary is used for any staff member with no loaded cost on file.  Facility is the utility cost per program hour.  Infrastructure $/hr is a capital set aside per facility hour: leave it at 0 until the district decides to use it, and tick the box only if it should count in the total cost and the fees.  Loaded staff costs switches the formula from the default salary to each person's own cost from step 2.  Save is per row.">
+      <Section step={1} title="Rates in use now, by fiscal year" sub="These four rates drive every cost recovery number in the app.  Default FT salary is used for any staff member with no loaded cost on file.  Utilities is the measured utility cost per program hour.  Infrastructure $/hr is a capital set aside per facility hour: leave it at 0 until the district decides to use it, and tick the box only if it should count in the total cost and the fees.  Loaded staff costs switches the formula from the default salary to each person's own cost from step 2.  Save is per row.">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-slate-50 text-xs text-slate-500 uppercase tracking-wider">
                 <th className="px-3 py-2 text-left">Fiscal Year</th>
                 <th className="px-3 py-2 text-left">Default FT Salary ($)</th>
-                <th className="px-3 py-2 text-left">Facility ($/hr)</th>
+                <th className="px-3 py-2 text-left">Utilities ($/hr)</th>
                 <th className="px-3 py-2 text-left">Overhead (%)</th>
                 <th className="px-3 py-2 text-left">Infrastructure ($/hr)</th>
                 <th className="px-3 py-2 text-left">Capital in total cost</th>
