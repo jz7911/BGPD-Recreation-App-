@@ -11550,6 +11550,8 @@ function CapitalTab({db, staffName="", programs=[]}){
 function CapOverview(P){
   const {thisYear,curFY,esc,cfg,openItems,backlogItems,parks,facilities,history,replValue,backlog,requirement,renewalPerYear,renewalYears,newConstruction,pci,adaOpen,adaCost,staleCount,totalAcres,totalSqft,rules,goto,scored,parkScore,pciFor,ada}=P;
   const [budget,setBudget]=useState(Math.round(renewalPerYear/10000)*10000||500000);
+  const [inj,setInj]=useState(0);
+  const [injYear,setInjYear]=useState(thisYear+1);
   const band=capPciBand(pci);
   const target=cfg.pci_target/100;
   const toTarget=pci!==null&&pci>target?backlog-target*replValue:0;
@@ -11559,8 +11561,8 @@ function CapOverview(P){
   const due=years.map(y=>{const rows=openItems.filter(it=>{const e=capEffYear(it,thisYear);return e!==null&&(e===y||(y===thisYear&&e<thisYear));});return {y,count:rows.length,cost:rows.reduce((s,it)=>s+capFuture(it,thisYear,esc),0)*P.soft};});
   const dmax=Math.max(1,...due.map(f=>f.cost));
   // funding model: backlog carried forward at a given budget
-  function model(b){let carry=0;return due.map((d,i)=>{const need=carry*(1+esc)+d.cost;carry=Math.max(0,need-b*Math.pow(1+esc,i));return carry;});}
-  const atBudget=model(budget), atRequired=model(requirement);
+  function model(b,injAmt,injY){let carry=0;return due.map((d,i)=>{const need=carry*(1+esc)+d.cost;let pay=b*Math.pow(1+esc,i);if(injAmt&&years[i]===injY)pay+=injAmt;carry=Math.max(0,need-pay);return carry;});}
+  const atBudget=model(budget,inj,injYear), atRequired=model(requirement,0,0);
   const mmax=Math.max(1,...atBudget,...atRequired);
   const fys=[...new Set(history.map(h=>h.fy))].sort();
   const histByFY=fys.map(fy=>({fy,renew:history.filter(h=>h.fy===fy&&!h.new_construction).reduce((s,h)=>s+(parseFloat(h.total)||0),0),newc:history.filter(h=>h.fy===fy&&h.new_construction).reduce((s,h)=>s+(parseFloat(h.total)||0),0)}));
@@ -11644,27 +11646,58 @@ function CapOverview(P){
       </div>
     </div>
     <div className="rounded p-4" style={capCard}>
-      <div className="flex items-end justify-between gap-3 flex-wrap">
-        <div>
-          <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Funding model: what happens to the backlog at a given budget</div>
-          <div className="text-xs" style={{color:"#8A7A6A"}}>Each year adds what comes due; the budget pays it down; what is left carries forward and inflates at {(esc*100).toFixed(0)}%.  Orange is your budget, teal is the full requirement.</div>
-        </div>
-        <label className="text-xs font-bold" style={{color:"#5C462B"}}>Annual capital budget<input type="number" step="50000" value={budget} onChange={e=>setBudget(parseFloat(e.target.value)||0)} className="text-xs rounded px-2 py-1.5 ml-2 font-normal" style={{...capInput,width:130}}/></label>
-      </div>
-      <div className="mt-3">
-        {years.map((y,i)=>(
-          <div key={y} className="flex items-center gap-2 text-xs mb-1">
-            <div style={{width:38,color:"#5C462B",fontWeight:700}}>{y}</div>
-            <div style={{flex:1}}>
-              <div style={{background:"#F3EFE8",height:9,borderRadius:3,marginBottom:2}}><div style={{width:`${Math.max(0.5,atBudget[i]/mmax*100)}%`,background:"#E35205",height:9,borderRadius:3}}/></div>
-              <div style={{background:"#F3EFE8",height:9,borderRadius:3}}><div style={{width:`${Math.max(0.5,atRequired[i]/mmax*100)}%`,background:"#00A9CE",height:9,borderRadius:3}}/></div>
+      {(()=>{
+        const sliderMax=Math.max(50000,Math.ceil(Math.max(requirement*1.5,renewalPerYear*2,1000000)/50000)*50000);
+        const end=atBudget[9];
+        const dir=end<backlog-1?"falls":end>backlog+1?"grows":"holds";
+        const zi=atBudget.findIndex(v=>v<1000);
+        const clearedYear=zi>=0?years[zi]:null;
+        const pctReq=requirement>0?Math.round(budget/requirement*100):0;
+        const PL=52,PR=14,PT=12,PB=22,VW=680,VH=230,xa=PL,xb=VW-PR,ya=PT,yb=VH-PB;
+        const xF=i=>xa+(i/9)*(xb-xa);
+        const yF=v=>yb-(Math.min(v,mmax)/mmax)*(yb-ya);
+        const poly=arr=>arr.map((v,i)=>`${xF(i).toFixed(1)},${yF(v).toFixed(1)}`).join(" ");
+        const areaPts=`${xa},${yb} `+atBudget.map((v,i)=>`${xF(i).toFixed(1)},${yF(v).toFixed(1)}`).join(" ")+` ${xb},${yb}`;
+        return (<>
+          <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Funding model: move the slider to see where the backlog goes</div>
+          <div className="text-xs mb-3" style={{color:"#8A7A6A"}}>Set how much the district puts toward capital each year.  Each year adds what comes due, the budget pays it down, and what is left carries forward and inflates at {(esc*100).toFixed(0)}%.</div>
+          <div className="flex items-center gap-3 flex-wrap mb-2">
+            <div style={{minWidth:140}}>
+              <div style={{fontSize:26,fontWeight:800,color:"#E35205",lineHeight:1.05}}>{capMoneyK(budget)}<span style={{fontSize:13,fontWeight:600,color:"#8A7A6A"}}>/yr</span></div>
+              <div className="text-xs" style={{color:"#8A7A6A"}}>{pctReq}% of the requirement</div>
             </div>
-            <div style={{width:80,textAlign:"right",fontFamily:"monospace",color:"#E35205"}}>{capMoneyK(atBudget[i])}</div>
-            <div style={{width:80,textAlign:"right",fontFamily:"monospace",color:"#007A99"}}>{capMoneyK(atRequired[i])}</div>
+            <div style={{flex:1,minWidth:220}}>
+              <input type="range" min={0} max={sliderMax} step={25000} value={Math.min(budget,sliderMax)} onChange={e=>setBudget(parseFloat(e.target.value)||0)} style={{width:"100%",accentColor:"#E35205"}}/>
+              <div className="flex justify-between text-xs" style={{color:"#A09080"}}><span>$0</span><span>{capMoneyK(sliderMax)}/yr</span></div>
+            </div>
+            <label className="text-xs font-bold" style={{color:"#5C462B"}}>Exact<input type="number" step="25000" value={budget} onChange={e=>setBudget(parseFloat(e.target.value)||0)} className="text-xs rounded px-2 py-1.5 ml-2 font-normal" style={{...capInput,width:120}}/></label>
           </div>
-        ))}
-        <div className="text-xs mt-2" style={{color:"#6B5744"}}>At {capMoney(budget)} a year the backlog in {thisYear+9} is <b>{capMoneyK(atBudget[9])}</b>.  At the full requirement ({capMoneyK(requirement)} a year) it is <b>{capMoneyK(atRequired[9])}</b>.  The requirement is the sum of every asset's replacement cost divided by its useful life, the reserve study method.</div>
-      </div>
+          <svg viewBox={`0 0 ${VW} ${VH}`} style={{width:"100%",height:"auto",display:"block"}}>
+            {[0,0.5,1].map((f,k)=>{const yy=yb-f*(yb-ya);return <g key={k}><line x1={xa} y1={yy} x2={xb} y2={yy} stroke="#EBE5DC"/><text x={xa-6} y={yy+3} textAnchor="end" fontSize="10" fill="#A09080" fontFamily="monospace">{capMoneyK(mmax*f)}</text></g>;})}
+            {years.map((y,i)=>(<text key={y} x={xF(i)} y={VH-6} textAnchor="middle" fontSize="9" fill="#A09080">{"'"+String(y).slice(2)}</text>))}
+            <polygon points={areaPts} fill="#E35205" opacity="0.09"/>
+            <polyline points={poly(atRequired)} fill="none" stroke="#00A9CE" strokeWidth="2" strokeDasharray="5 4"/>
+            <polyline points={poly(atBudget)} fill="none" stroke="#E35205" strokeWidth="2.5"/>
+            {atBudget.map((v,i)=>(<circle key={i} cx={xF(i)} cy={yF(v)} r="3" fill="#E35205"/>))}
+            {clearedYear!==null&&<g><line x1={xF(zi)} y1={ya} x2={xF(zi)} y2={yb} stroke="#4A6B00" strokeWidth="1" strokeDasharray="3 3"/><text x={xF(zi)} y={ya+9} textAnchor="middle" fontSize="10" fill="#4A6B00" fontWeight="700">cleared {clearedYear}</text></g>}
+          </svg>
+          <div className="flex gap-4 text-xs mt-1 flex-wrap" style={{color:"#6B5744"}}>
+            <span><span style={{display:"inline-block",width:18,height:3,background:"#E35205",verticalAlign:"middle",marginRight:5}}/>Your plan</span>
+            <span><span style={{display:"inline-block",width:18,borderTop:"2px dashed #00A9CE",verticalAlign:"middle",marginRight:5}}/>Full requirement ({capMoneyK(requirement)}/yr)</span>
+          </div>
+          <div className="rounded p-2 mt-2 text-xs" style={{background:"#FBF5EC",color:"#3d2b1a"}}>
+            At <b>{capMoneyK(budget)}</b> a year{inj>0?<> plus a one time <b>{capMoneyK(inj)}</b> in {injYear}</>:""}, the backlog <b>{dir}</b> from {capMoneyK(backlog)} today to <b>{capMoneyK(end)}</b> in {thisYear+9}{clearedYear!==null?<>, and is <b style={{color:"#4A6B00"}}>cleared by {clearedYear}</b></>:""}.  The full requirement would leave {capMoneyK(atRequired[9])}.
+          </div>
+          <div className="flex items-center gap-2 flex-wrap mt-2 text-xs" style={{color:"#5C462B"}}>
+            <span className="font-bold">Try a one time investment:</span>
+            <input type="number" step="100000" placeholder="amount" value={inj||""} onChange={e=>setInj(parseFloat(e.target.value)||0)} className="rounded px-2 py-1" style={{...capInput,width:120}}/>
+            <span>in</span>
+            <select value={injYear} onChange={e=>setInjYear(parseInt(e.target.value)||thisYear)} className="rounded px-2 py-1" style={capInput}>{years.map(y=><option key={y} value={y}>{y}</option>)}</select>
+            {inj>0&&<button onClick={()=>setInj(0)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>clear</button>}
+          </div>
+          <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>The requirement is the sum of every asset's replacement cost divided by its useful life, the reserve study method.</div>
+        </>);
+      })()}
     </div>
     <div className="flex items-center justify-between gap-3 flex-wrap rounded p-3" style={capCard}>
       <div className="text-xs" style={{color:"#6B5744"}}><b style={{color:"#3d2b1a"}}>Board summary.</b>  A plain language State of our Assets page: value, backlog, condition index, requirement versus spend, highest risk assets, condition by park, spending by year, ADA.  Finance officers recommend one at least every three years; this one takes a click.</div>
