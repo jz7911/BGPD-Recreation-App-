@@ -186,6 +186,9 @@ let _capItems  = [];   // cap_items (open and closed) with the columns the summa
 let _capCfg    = {};   // cap_config key → value
 let _capRooms  = [];   // cap_rooms: facility, room, sqft
 function capAssetFor(name){ return name ? (_capAssets[name]||null) : null; }
+// On/off switches a manager sets once for everyone, kept in cap_config
+const capSwitch=(key,def=true)=>(_capCfg[key]===undefined||_capCfg[key]===null)?def:!!_capCfg[key];
+async function setCapSwitch(key,value,by){ const {error}=await supabase.from("cap_config").upsert({key,value,updated_by:by||"",updated_at:new Date().toISOString()},{onConflict:"key"}); if(!error) _capCfg={..._capCfg,[key]:value}; return !error; }
 function capRoomsFor(name){ return name ? _capRooms.filter(r=>r.facility===name) : []; }
 // A building's yearly requirement: every open asset's replacement cost ÷ useful life, plus soft costs
 function capBuildingRequirement(name){
@@ -1041,7 +1044,7 @@ function CostPanel({px,p,set,isManager=false}) {
             </div>
             <input type="number" min={0} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-300" value={p[px+"other2"]||""} onChange={e=>set(px+"other2")(parseFloat(e.target.value)||0)} placeholder="0"/>
           </div>
-          <Inp label="Facility Hours"           type="number" value={p[px+"facility_hours"]} onChange={set(px+"facility_hours")} min={0} hint={"$"+FACILITY_COST_PER_HR+"/hr allocated"}/>
+          <Inp label="Hours the program runs"   type="number" value={p[px+"facility_hours"]} onChange={set(px+"facility_hours")} min={0} hint={"Total hours in the space.  Sets utilities indoors, the infrastructure charge and the land charge in parks"}/>
           {p.area==="Clubhouse"&&(
             <div className="sm:col-span-2">
               <Inp label="Clubhouse Allocation Fees ($)" type="number"
@@ -1719,13 +1722,10 @@ function StaffDashboard({programs,staffName,onEdit,onAddProgram}) {
                     {(()=>{
                       const svt=getSvcTarget(p.service_category,p.costRecovery);
                       if(!svt||!p.hasActuals||p.costRecovery>=svt.min) return null;
-                      const enrollment=p.act_enrollment||0;
-                      const targetRev=p.totalCost*svt.min;
-                      const currentFee=p.fee>0?p.fee:(enrollment>0?p.revenue/enrollment:null);
-                      const sugFee=enrollment>0?targetRev/enrollment:null;
-                      const gap=sugFee!=null&&currentFee!=null?sugFee-currentFee:null;
+                      const sf=suggestedFeeFor(p);
+                      const gap=sf?sf.gap:null;
                       if(!gap||gap<=0) return null;
-                      return <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded" style={{background:"#FEF4DC",color:"#8A5E00"}}>+{dollar(Math.ceil(gap))}/person needed</span>;
+                      return <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded" title="Same rule as the Master Fee Report" style={{background:"#FEF4DC",color:"#8A5E00"}}>+{dollar(Math.ceil(gap))}/{sf.unit} suggested</span>;
                     })()}
                   </td>
                   <td className="px-3 py-2.5 text-slate-700 text-xs">{p.staff_name}</td>
@@ -1781,13 +1781,10 @@ function StaffDashboard({programs,staffName,onEdit,onAddProgram}) {
                     {(()=>{
                       const svt=getSvcTarget(p.service_category,p.costRecovery);
                       if(!svt||!p.hasActuals||p.costRecovery>=svt.min) return null;
-                      const enrollment=p.act_enrollment||0;
-                      const targetRev=p.totalCost*svt.min;
-                      const currentFee=p.fee>0?p.fee:(enrollment>0?p.revenue/enrollment:null);
-                      const sugFee=enrollment>0?targetRev/enrollment:null;
-                      const gap=sugFee!=null&&currentFee!=null?sugFee-currentFee:null;
+                      const sf=suggestedFeeFor(p);
+                      const gap=sf?sf.gap:null;
                       if(!gap||gap<=0) return null;
-                      return <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded" style={{background:"#FAE8D8",color:"#E35205"}}>+{dollar(Math.ceil(gap))}/person needed</span>;
+                      return <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded" title="Same rule as the Master Fee Report" style={{background:"#FAE8D8",color:"#E35205"}}>+{dollar(Math.ceil(gap))}/{sf.unit} suggested</span>;
                     })()}
                   </td>
                   <td className="px-2 py-2.5 text-center text-slate-700 font-mono text-xs">{p.ant_enrollment}</td>
@@ -2624,13 +2621,10 @@ function ManagerDashboard({programs,staffName,onEdit,onAddProgram}) {
                         if(p.pricing_decision==="Intentional full subsidy"||p.pricing_rationale){
                           return <span className="text-xs font-semibold px-1.5 py-0.5 rounded" style={{background:"#F5E6EF",color:"#3730a3"}}>Subsidized</span>;
                         }
-                        const enrollment=p.act_enrollment||0;
-                        const targetRev=p.totalCost*svt.min;
-                        const currentFee=p.fee>0?p.fee:(enrollment>0?p.revenue/enrollment:null);
-                        const sugFee=enrollment>0?targetRev/enrollment:null;
-                        const gap=sugFee!=null&&currentFee!=null?sugFee-currentFee:null;
+                        const sf=suggestedFeeFor(p);
+                        const gap=sf?sf.gap:null;
                         if(!gap||gap<=0) return null;
-                        return <span className="text-xs font-semibold px-1.5 py-0.5 rounded" style={{background:"#FAE8D8",color:"#E35205"}}>+{dollar(Math.ceil(gap))}/person needed</span>;
+                        return <span className="text-xs font-semibold px-1.5 py-0.5 rounded" title="Same rule as the Master Fee Report" style={{background:"#FAE8D8",color:"#E35205"}}>+{dollar(Math.ceil(gap))}/{sf.unit} suggested</span>;
                       })()}
                     </div>
                   </td>
@@ -2721,13 +2715,10 @@ function ManagerDashboard({programs,staffName,onEdit,onAddProgram}) {
                     {(()=>{
                       const svt=getSvcTarget(p.service_category,p.costRecovery);
                       if(!svt||!p.hasActuals||p.costRecovery>=svt.min) return null;
-                      const enrollment=p.act_enrollment||0;
-                      const targetRev=p.totalCost*svt.min;
-                      const currentFee=p.fee>0?p.fee:(enrollment>0?p.revenue/enrollment:null);
-                      const sugFee=enrollment>0?targetRev/enrollment:null;
-                      const gap=sugFee!=null&&currentFee!=null?sugFee-currentFee:null;
+                      const sf=suggestedFeeFor(p);
+                      const gap=sf?sf.gap:null;
                       if(!gap||gap<=0) return null;
-                      return <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded" style={{background:"#FAE8D8",color:"#E35205"}}>+{dollar(Math.ceil(gap))}/person needed</span>;
+                      return <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded" title="Same rule as the Master Fee Report" style={{background:"#FAE8D8",color:"#E35205"}}>+{dollar(Math.ceil(gap))}/{sf.unit} suggested</span>;
                     })()}
                   </td>
                   <td className="px-2 py-2.5 text-center text-slate-700 font-mono text-xs">{p.ant_enrollment}</td>
@@ -3329,7 +3320,7 @@ function SubProgramTracker({programs,onChange,umbrellaRevenue,umbrellaCost}){
                       <th className="px-2 py-1.5 text-right font-semibold">Instructor/Staff</th>
                       <th className="px-2 py-1.5 text-right font-semibold">Contractor %</th>
                       <th className="px-2 py-1.5 text-right font-semibold">Supplies</th>
-                      <th className="px-2 py-1.5 text-right font-semibold">Fac. Hrs</th>
+                      <th className="px-2 py-1.5 text-right font-semibold">Hours</th>
                       <th className="px-2 py-1.5 text-right font-semibold">Est. Net</th>
                     </>}
                     <th className="px-2 py-1.5 text-left font-semibold">Notes</th>
@@ -3443,7 +3434,7 @@ function SubProgramTracker({programs,onChange,umbrellaRevenue,umbrellaCost}){
                         <td className="px-2 py-1.5">
                           <div className="flex items-center gap-1">
                             <input type="number" min={0} step={0.5} value={r.facility_hours||""} onChange={e=>updateRow(r.id,"facility_hours",parseFloat(e.target.value)||0)}
-                              placeholder="0" title="Facility hours used by this class ($3/hr)" className="w-12 rounded border border-slate-200 px-1 py-1 text-xs text-right focus:outline-none focus:ring-1" style={{MozAppearance:"textfield"}}/>
+                              placeholder="0" title="Hours this class runs in the space" className="w-12 rounded border border-slate-200 px-1 py-1 text-xs text-right focus:outline-none focus:ring-1" style={{MozAppearance:"textfield"}}/>
                             <span className="text-slate-400 text-xs">hrs</span>
                           </div>
                           {facHrs>0&&<div className="text-xs text-slate-400 text-right">${(facHrs*3).toFixed(0)}</div>}
@@ -3999,7 +3990,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                       {exceedsTarget&&<span className="ml-2 text-xs font-medium" style={{color:"#0d9488"}}>— Exceeds target</span>}
                       {!onTarget&&!exceedsTarget&&<span className="ml-2 text-xs font-medium" style={{color:"#8A5E00"}}>— {isManager?"See Pricing tab for fee analysis":"Below target"}</span>}
                     </div>
-                    {p.fee>0&&<div className="text-right"><div className="text-xs text-slate-700">Current fee</div><div className="font-bold text-slate-800">{dollar(p.fee)}/person</div></div>}
+                    {p.fee>0&&<div className="text-right"><div className="text-xs text-slate-700">Current fee</div><div className="font-bold text-slate-800">{dollar(p.fee)}/{feeUnit(p)}</div></div>}
                   </div>
                 );
               })()}
@@ -4213,15 +4204,15 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                         {feeGap!=null&&(
                           <div>
                             <div className="text-xs font-bold font-semibold mb-0.5">Fee Increase Needed</div>
-                            <div className="text-lg font-bold text-amber-800">+{dollar(Math.ceil(feeGap))}/person</div>
+                            <div className="text-lg font-bold text-amber-800">+{dollar(Math.ceil(feeGap))}/{feeUnit(p)}</div>
                             <div className="text-xs ">based on {enrollment} enrolled</div>
                           </div>
                         )}
                         {sugFee!=null&&(
                           <div>
                             <div className="text-xs font-bold font-semibold mb-0.5">Suggested Fee</div>
-                            <div className="text-lg font-bold text-amber-800">{dollar(Math.ceil(sugFee))}/person</div>
-                            <div className="text-xs ">vs current {dollar(Math.round(currentFee||0))}/person · same rule as the Master Fee Report</div>
+                            <div className="text-lg font-bold text-amber-800">{dollar(Math.ceil(sugFee))}/{feeUnit(p)}</div>
+                            <div className="text-xs ">vs current {dollar(Math.round(currentFee||0))}/{feeUnit(p)} · same rule as the Master Fee Report</div>
                           </div>
                         )}
                       </div>
@@ -4304,7 +4295,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                             <input type="number" value={p.pricing_target_fee||""} onChange={e=>setField("pricing_target_fee")(parseFloat(e.target.value)||0)}
                               className="w-28 rounded border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:border-blue-400 bg-white"
                               placeholder={sugFee?Math.ceil(sugFee):"0"} min={0} style={{MozAppearance:"textfield"}}/>
-                            <span className="text-xs text-slate-700">/person</span>
+                            <span className="text-xs text-slate-700">/{feeUnit(p)}</span>
                           </div>
                           {targetFeeEntered>0&&currentFee!=null&&(
                             <div className="text-xs font-semibold" style={{color:targetFeeEntered>currentFee?"#84BD00":"#E35205"}}>
@@ -6001,7 +5992,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
                       </div>
                     ))}
                     <div className="flex flex-col gap-1">
-                      <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Facility Hours</label>
+                      <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Hours the program runs</label>
                       <input type="number" min={0} value={costCalc.facility_hours} onChange={e=>updateCostCalc("facility_hours",e.target.value)}
                         className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" placeholder="0"/>
                       <span className="text-xs text-slate-500">${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr allocated</span>
@@ -6242,12 +6233,13 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
             )}
 
             {/* Where it runs: the building's condition from the Capital tab.  Sometimes the room is the problem, not the program. */}
-            {matchedProgram?.facility&&(()=>{
+            {matchedProgram?.facility&&capSwitch("review_site_box",true)&&(()=>{
               const ss=capSiteSummary(matchedProgram.facility); if(!ss) return null;
               const band=capPciBand(ss.pci);
               return (
                 <div className="rounded-lg px-4 py-3 text-xs" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
                   <b>Where it runs: {matchedProgram.facility}.</b>  {ss.count>0?<>{ss.count} assets on the Capital tab, condition index <b style={{color:band.c}}>{ss.pci===null?"—":`${Math.round(ss.pci*100)}% (${band.t})`}</b>, {ss.backlogCount} past due or rated poor{ss.top.length>0?<>: {ss.top.map(t=>t.name).join(", ")}</>:""}.  If enrollment is soft and the space is tired, fix the space before pricing or sunsetting the program.</>:<>No assets recorded for this site on the Capital tab yet.</>}
+                  {ss.planned&&ss.planned.length>0&&<div className="mt-1"><b>Work planned or coming due here:</b> {ss.planned.map((w,i)=><span key={i}>{i>0?"; ":""}{w.name} <span style={{color:w.funded?"#4A6B00":"#8A5E00"}}>({w.when})</span></span>)}.</div>}
                 </div>
               );
             })()}
@@ -6894,6 +6886,22 @@ function oodFeeFor(resFee, category){
 // Enrollment needed to reach the target floor at a given fee, holding total cost where it is
 function breakEvenEnrollment(fee, target, cr){ if(!(fee>0)||!target||!(cr.total>0)) return null; return Math.ceil(target.lo*cr.total/fee); }
 const FEE_BASES=["per participant","per class","per session","per team","per day","per hour","per season","per month"];
+// "per team" -> "team"; the default basis reads "person"
+function feeUnit(p){const b=(p&&p.fee_basis)||"per participant";return b==="per participant"?"person":b.replace(/^per /,"");}
+// "$65 Per Team" style label used on the board export
+function feeBasisLabel(p){const b=(p&&p.fee_basis)||"per participant";return b==="per participant"?"":b.replace(/\b\w/g,c=>c.toUpperCase());}
+// One suggested fee for a program, the same rule the Master Fee Report uses, so the
+// Dashboard, the Pricing tab and the report always agree.
+function suggestedFeeFor(p0){
+  if(!p0) return null;
+  const cr=calcCR(p0,"act_");
+  if(!(cr.enrollment>0&&cr.total>0)) return null;
+  const target=getCRTarget(p0), currentFee=parseFloat(p0.fee)||0, fyc=getFyConfig(p0.year), pa=withUmbrellaActuals(p0);
+  const capacity=parseInt(pa.act_capacity)||0, fill=capacity>0?cr.enrollment/capacity:null;
+  const sug=calcSuggestedFee(cr.crPct,target,cr,currentFee,{years:fyc.feePhaseYears,stepCap:fyc.feeStepCap},{fill,waitlist:parseInt(pa.waitlist)||0});
+  const base=currentFee>0?currentFee:cr.revenue/cr.enrollment;
+  return {...sug, base, gap:sug.fee!=null&&base>0?sug.fee-base:null, unit:feeUnit(p0)};
+}
 
 // policy = {years, stepCap} from getFyConfig (feePhaseYears, feeStepCap).  Without it the
 // below floor case jumps straight to the floor fee.  ctx = {fill, waitlist} lets the rule tell a
@@ -6964,10 +6972,10 @@ function feeRowFlags(p, cr, revPerPart, currentFee) {
   const pa = withUmbrellaActuals(p);
   if (!p.service_category) flags.push({warn:true, text:"No service category — no target to compare against"});
   if (!pa.act_program_type && !(parseFloat(pa.act_custom_workload)>0)) flags.push({warn:true, text:"No Program Type on Actuals — FT staff cost is $0, so CR is overstated"});
-  if (!(pa.act_facility_hours>0)) flags.push({warn:true, text:"No facility hours on Actuals — facility cost is $0"});
+  if (!(pa.act_facility_hours>0)) flags.push({warn:true, text:"No hours the program runs on Actuals, so utility and infrastructure cost is $0"});
   if (!(currentFee>0)) flags.push({warn:false, text:"No current fee entered — using revenue per participant as the fee"});
   if (p.is_umbrella) flags.push({warn:false, text:"Umbrella program — fee shown is blended across sessions"});
-  if (currentFee>0 && revPerPart!=null && Math.abs(revPerPart-currentFee)/currentFee > 0.15) flags.push({warn:true, text:"Revenue per participant differs from the entered fee by more than 15% — discounts, multiple price points, or a stale fee"});
+  if ((p.fee_basis||"per participant")==="per participant" && currentFee>0 && revPerPart!=null && Math.abs(revPerPart-currentFee)/currentFee > 0.15) flags.push({warn:true, text:"Revenue per participant differs from the entered fee by more than 15% — discounts, multiple price points, or a stale fee"});
   if (cr.enrollment>0 && cr.capacity>0 && cr.enrollment>cr.capacity) flags.push({warn:true, text:"Enrollment is higher than capacity — check Actuals"});
   return flags;
 }
@@ -7117,6 +7125,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
   const [fySel,      setFySel]      = useState("");
   const [msg,        setMsg]        = useState("");
   const [confirmFill,setConfirmFill]= useState(false);
+  const [showInfra,  setShowInfra]  = useState(capSwitch("fee_report_infra",true));
   const flash=t=>{ setMsg(t); setTimeout(()=>setMsg(""),3500); };
 
   async function savePatch(id, patch, raw=false) {
@@ -7388,7 +7397,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
     Object.keys(groups).sort().forEach(k=>{
       lines.push([k,`Budgeted for 20${currentFY.slice(0,2)}-${currentFY.slice(3)}`,`Budgeted for 20${nxt.slice(0,2)}-${nxt.slice(3)}`,"Contractual","Comments"].map(esc).join(","));
       groups[k].sort((a,b)=>(a.p.name||"").localeCompare(b.p.name||"")).forEach(r=>{
-        lines.push([r.p.name||"", feePair(r.currentFee||null,r.currentOOD||null), feePair(r.feeNext,r.feeNextOOD), r.contractual?"X":"", r.note].map(esc).join(","));
+        const bl=feeBasisLabel(r.p), withBasis=v=>v&&bl?`${v} ${bl}`:v;
+        lines.push([r.p.name||"", withBasis(feePair(r.currentFee||null,r.currentOOD||null)), withBasis(feePair(r.feeNext,r.feeNextOOD)), r.contractual?"X":"", r.note].map(esc).join(","));
       });
       lines.push("");
     });
@@ -7478,6 +7488,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
             <option value="clean">Complete data only</option>
           </select>
         </label>
+        {isManager&&<label className="text-xs flex items-center gap-1" style={{color:"#5C462B"}} title="Shows each program's cost recovery with the infrastructure charge added, under the regular figure.  One setting for everyone."><input type="checkbox" checked={showInfra} onChange={async e=>{const v=e.target.checked;setShowInfra(v);if(!(await setCapSwitch("fee_report_infra",v,staffName)))flash("Could not save the setting");}}/>Show cost recovery with infrastructure</label>}
         <label className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>Group:
           <select value={groupBy} onChange={e=>setGroupBy(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
             <option value="area">By area (board layout)</option>
@@ -7607,7 +7618,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                   </td>
                   <td style={cell}>
                     <FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/>
-                    {row.feeBasis!=="per participant"&&<div style={{fontSize:"10px",color:"#8A7A6A",marginTop:2}}>{row.feeBasis}</div>}
+                    <select value={row.feeBasis} onChange={e=>savePatch(p.id,{fee_basis:e.target.value},true)} title="What one fee buys" style={{display:"block",fontSize:"10px",color:"#8A7A6A",marginTop:2,border:"none",background:"transparent",padding:0,cursor:"pointer",maxWidth:92}}>{FEE_BASES.map(b=><option key={b} value={b}>{b}</option>)}</select>
                     {row.hist.slice(0,2).map(h=><div key={h.fy} style={{fontSize:"10px",color:"#A09080",marginTop:1,whiteSpace:"nowrap"}} title={`FY ${h.fy}: fee and cost recovery`}>{h.fy}: {h.fee>0?fmt$(h.fee):"—"}{h.cr!=null?` · ${fmtPct(h.cr)}`:""}</div>)}
                     {row.lastChanged&&row.lastChanged!==currentFY&&<div style={{fontSize:"10px",color:"#8A5E00",marginTop:1}}>same since {row.lastChanged}</div>}
                   </td>
@@ -7616,6 +7627,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                   <td style={{...cell,fontFamily:"monospace",fontSize:"14px",fontWeight:700,color:crColor}}>
                     {hasActuals?fmtPct(crPct):noDataCell}
                     {row.propCR!=null&&<div style={{fontSize:"11px",fontWeight:600,color:"#8A5E00"}} title="Proposed method">{fmtPct(row.propCR)}</div>}
+                    {showInfra&&hasActuals&&cr.capital>0&&!cr.capitalInTotal&&<div style={{fontSize:"11px",fontWeight:600,color:"#5C462B",whiteSpace:"nowrap"}} title={`With the infrastructure charge of $${Math.round(cr.capital).toLocaleString()} added to cost.  Preview only; it does not change the suggested fee until the charge is turned on.`}>{fmtPct(cr.crPctWithCapital)} with infrastructure</div>}
                     {hasActuals&&<div style={{fontSize:"11px",fontWeight:600,fontFamily:DISTRICT_CONFIG.fontFamily,color:row.fillRate==null?"#C8B8A8":row.fillRate<DISTRICT_CONFIG.lowFillRate?"#8A5E00":row.fillRate>=DISTRICT_CONFIG.highFillRate?"#4A6B00":"#8A7A6A",whiteSpace:"nowrap"}} title="Enrollment ÷ capacity, and the waitlist">
                       {row.fillRate!=null?`${Math.round(row.fillRate*100)}% full`:`${cr.enrollment} enrolled`}{row.waitlist>0?` · wait ${row.waitlist}`:""}{row.fillRate==null&&row.capacity===0?" · no capacity":""}
                     </div>}
@@ -7732,6 +7744,159 @@ function growthRowsFor(programs, fy){
   });
   return {cfg, rows:Object.values(byStaff).sort((a,b)=>a.staff.localeCompare(b.staff))};
 }
+// ─── Data Check ───────────────────────────────────────────────────────────────
+// One list of programs with a gap that understates cost or blocks a comparison.
+const DATA_CHECKS=[
+  {id:"hours",   label:"No hours the program runs",     why:"Utility and infrastructure cost is $0, so cost recovery reads too high.", test:(p,c)=>c.ran&&!(c.pa.act_facility_hours>0)},
+  {id:"type",    label:"No program type",               why:"FT staff cost is $0, so cost recovery reads too high.",                  test:(p,c)=>c.ran&&!c.pa.act_program_type&&!(parseFloat(c.pa.act_custom_workload)>0)},
+  {id:"site",    label:"No building or park",           why:"No infrastructure or land charge, and it is missing from the Capital tab's program list.", test:(p)=>!p.facility},
+  {id:"room",    label:"Building set, no room",         why:"The infrastructure charge uses the whole building's rate instead of the room's.", test:(p)=>!!p.facility&&!p.room&&capRoomsFor(p.facility).length>0},
+  {id:"capacity",label:"Enrollment but no capacity",    why:"Fill rate cannot be figured, so the fee rule cannot tell a price problem from a volume problem.", test:(p,c)=>c.cr.enrollment>0&&!(c.cr.capacity>0)},
+  {id:"over",    label:"Enrollment over capacity",      why:"One of the two numbers is wrong.",                                        test:(p,c)=>c.cr.capacity>0&&c.cr.enrollment>c.cr.capacity},
+  {id:"category",label:"No service category",           why:"There is no cost recovery target to compare against.",                    test:(p)=>!p.service_category},
+  {id:"fee",     label:"No fee entered",                why:"The Master Fee Report falls back to revenue per participant.",            test:(p,c)=>c.ran&&!(parseFloat(p.fee)>0)},
+];
+function DataCheckTab({programs, onOpenProgram, isManager=false, staffName=""}){
+  const current=(()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
+  const fys=useMemo(()=>[...new Set(programs.filter(p=>!p.is_archived&&!p.is_deleted).map(p=>toFY(p.year)).filter(Boolean))].sort(),[programs]);
+  const [fy,setFy]=useState(fys.includes(current)?current:(fys[fys.length-1]||current));
+  const [only,setOnly]=useState("all");
+  const [who,setWho]=useState("all");
+  const me=(staffName||"").trim().toLowerCase();
+  const rows=useMemo(()=>programs.filter(p=>!p.is_archived&&!p.is_deleted&&toFY(p.year)===fy)
+    .filter(p=>isManager||[(p.staff_name||""),(p.co_staff_name||"")].some(n=>n.trim().toLowerCase()===me))
+    .map(p=>{const pa=withUmbrellaActuals(p);const cr=calcCR(p,"act_");const c={pa,cr,ran:cr.enrollment>0||cr.revenue>0||cr.direct>0};return {p,issues:DATA_CHECKS.filter(k=>k.test(p,c))};}),[programs,fy,isManager,me]);
+  const staffList=useMemo(()=>[...new Set(rows.map(r=>(r.p.staff_name||"").trim()).filter(Boolean))].sort(),[rows]);
+  const scoped=rows.filter(r=>who==="all"||(r.p.staff_name||"").trim()===who);
+  const counts=Object.fromEntries(DATA_CHECKS.map(k=>[k.id,scoped.filter(r=>r.issues.some(i=>i.id===k.id)).length]));
+  const withIssues=scoped.filter(r=>r.issues.length>0);
+  const shown=withIssues.filter(r=>only==="all"||r.issues.some(i=>i.id===only)).sort((a,b)=>(a.p.staff_name||"").localeCompare(b.p.staff_name||"")||(a.p.name||"").localeCompare(b.p.name||""));
+  const esc=v=>{const t=String(v??"");return /[",\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;};
+  function exportCSV(){
+    const lines=[["Program","Season","Staff","Area","What is missing"].map(esc).join(",")];
+    shown.forEach(r=>lines.push([r.p.name,r.p.season,r.p.staff_name,r.p.area,r.issues.map(i=>i.label).join("; ")].map(esc).join(",")));
+    const blob=new Blob([lines.join("\n")],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`${DISTRICT_CONFIG.reportPrefix||"BGPD"}-Data-Check-FY${fy}.csv`;a.click();
+  }
+  const sel="text-xs rounded border border-slate-200 px-2 py-1.5 bg-white";
+  return (
+    <div className="p-5 space-y-4">
+      <div>
+        <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Data Check</div>
+        <div className="text-xs mt-1" style={{color:"#6B5744"}}>Programs with something missing that changes the numbers.  {isManager?"Every program in the fiscal year.":"Your programs only."}  Click a tile to see just that gap, then open the program to fix it.</div>
+      </div>
+      <div className="flex gap-2 flex-wrap items-center">
+        <select value={fy} onChange={e=>setFy(e.target.value)} className={sel}>{fys.map(y=><option key={y} value={y}>FY {y}</option>)}</select>
+        {isManager&&<select value={who} onChange={e=>setWho(e.target.value)} className={sel}><option value="all">All staff</option>{staffList.map(n=><option key={n} value={n}>{n}</option>)}</select>}
+        <span className="text-xs" style={{color:"#6B5744"}}><b>{withIssues.length}</b> of {scoped.length} programs have at least one gap</span>
+        <button onClick={exportCSV} className="text-xs font-bold px-3 py-1.5 rounded ml-auto" style={{background:"#fff",color:"#5C462B",border:"1px solid rgba(92,70,43,0.2)"}}>Export this list</button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {DATA_CHECKS.map(k=>(
+          <button key={k.id} onClick={()=>setOnly(only===k.id?"all":k.id)} title={k.why} className="rounded p-3 text-left" style={{background:only===k.id?"#FBF5EC":"#fff",border:`1px solid ${only===k.id?"#E35205":"rgba(92,70,43,0.15)"}`,cursor:"pointer"}}>
+            <div style={{fontSize:22,fontWeight:800,color:counts[k.id]>0?"#E35205":"#4A6B00",lineHeight:1}}>{counts[k.id]}</div>
+            <div className="text-xs font-bold mt-1" style={{color:"#3d2b1a"}}>{k.label}</div>
+            <div className="text-xs mt-0.5" style={{color:"#8A7A6A"}}>{k.why}</div>
+          </button>
+        ))}
+      </div>
+      {only!=="all"&&<div className="text-xs" style={{color:"#6B5744"}}>Showing only: <b>{DATA_CHECKS.find(k=>k.id===only)?.label}</b>.  <button onClick={()=>setOnly("all")} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>Show all gaps</button></div>}
+      {shown.length===0?<div className="rounded p-4 text-sm" style={{background:"#EEF5E0",color:"#4A6B00"}}>Nothing to fix here.</div>:
+      <div className="overflow-x-auto"><table className="w-full text-xs" style={{borderCollapse:"collapse"}}>
+        <thead><tr style={{background:"#F3EFE8",color:"#5C462B"}}>{["Program","Staff","Area","What is missing",""].map(h=><th key={h} className="text-left font-bold px-2 py-2">{h}</th>)}</tr></thead>
+        <tbody>{shown.map(r=>(
+          <tr key={r.p.id} style={{borderTop:"1px solid #F0EBE3"}}>
+            <td className="px-2 py-2"><div className="font-semibold" style={{color:"#3d2b1a"}}>{r.p.name}</div><div style={{color:"#A09080"}}>{r.p.season}</div></td>
+            <td className="px-2 py-2" style={{color:"#6B5744"}}>{r.p.staff_name}</td>
+            <td className="px-2 py-2" style={{color:"#6B5744"}}>{r.p.area}</td>
+            <td className="px-2 py-2">{r.issues.map(i=><span key={i.id} title={i.why} className="inline-block rounded px-1.5 py-0.5 mr-1 mb-1 font-semibold" style={{background:"#FEF4DC",color:"#8A5E00"}}>{i.label}</span>)}</td>
+            <td className="px-2 py-2 text-right">{onOpenProgram&&<button onClick={()=>onOpenProgram(r.p)} className="font-bold whitespace-nowrap" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>Open program →</button>}</td>
+          </tr>))}</tbody>
+      </table></div>}
+    </div>
+  );
+}
+
+// ─── New Fiscal Year (May rollover) ───────────────────────────────────────────
+// Copies every active program into the next fiscal year in one step: budgets carry as a
+// starting point, actuals start empty, decided fees become the new year's fees, and the
+// new year gets this year's rates in Formula Config if it has none yet.
+const FY_RATE_FIELDS=["ft_salary","facility_rate","admin_overhead","capital_rate_per_hr","capital_in_total","outdoor_rate_per_hr","use_staff_costs","fee_phase_years","fee_step_cap","growth_goal_pct","growth_goal_points","growth_goal_new_programs","growth_goal_min_add","growth_tiers","land_maint_cost","maintained_acres","land_maint_notes","parks_fte"];
+function RolloverTab({programs, db, staffName="", onDone=null}){
+  const current=(()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
+  const fys=useMemo(()=>[...new Set(programs.filter(p=>!p.is_deleted).map(p=>toFY(p.year)).filter(Boolean))].sort(),[programs]);
+  const [from,setFrom]=useState(fys.includes(current)?current:(fys[fys.length-1]||current));
+  const [carry,setCarry]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [confirm,setConfirm]=useState(false);
+  const [result,setResult]=useState(null);
+  const [err,setErr]=useState("");
+  const to=(()=>{const y=toCalYear(from)+1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
+  const key=p=>`${(p.name||"").trim().toLowerCase()}|${(p.season||"").trim().toLowerCase()}`;
+  const plan=useMemo(()=>{
+    const src=programs.filter(p=>!p.is_deleted&&!p.is_archived&&toFY(p.year)===from);
+    const there=new Set(programs.filter(p=>!p.is_deleted&&toFY(p.year)===to).map(key));
+    const todo=src.filter(p=>!there.has(key(p)));
+    return {src,todo,skip:src.length-todo.length,fees:todo.filter(p=>p.fee_next!=null&&p.fee_next!=="").length,umbrellas:todo.filter(p=>p.is_umbrella).length,archived:programs.filter(p=>!p.is_deleted&&p.is_archived&&toFY(p.year)===from).length};
+  },[programs,from,to]);
+  const hasRates=!!_fyConfig[to], fromRates=_fyConfig[from]||null;
+  async function run(){
+    setBusy(true); setErr("");
+    try{
+      const actClear={act_capacity:0,act_enrollment:0,act_revenue:0,act_personnel:0,act_commodities:0,act_contractuals:0,act_other1:0,act_other2:0,act_facility_hours:0,act_program_type:"",act_custom_workload:0,act_clubhouse_fee:0,clubhouse_alloc:null,clubhouse_alloc_act:null};
+      const antClear=carry?{}:{ant_capacity:0,ant_enrollment:0,ant_revenue:0,ant_personnel:0,ant_commodities:0,ant_contractuals:0,ant_other1:0,ant_other2:0,ant_facility_hours:0,ant_program_type:"",ant_custom_workload:0};
+      const inserts=plan.todo.map(source=>{
+        const base=cleanForDB(source); delete base.id; delete base.created_at;
+        const row={...rollFeeForward(base,source,to),...actClear,...antClear,year:to};
+        // sessions keep their schedule but start the year with no enrollment or cost
+        if(Array.isArray(row.sub_programs)) row.sub_programs=row.sub_programs.map(s=>({...s,enrollment:0,waitlist:0,instructor_cost:"",supplies_cost:"",misc_revenue:"",trend:"—",notes:""}));
+        return row;
+      });
+      for(let i=0;i<inserts.length;i+=50){ const {error}=await db.from("programs").insert(inserts.slice(i,i+50)); if(error) throw new Error(`${error.message} (after ${i} of ${inserts.length} programs were copied; run it again to finish, programs already copied are skipped)`); }
+      let ratesCopied=false;
+      if(!hasRates&&fromRates){ const row={fiscal_year:to}; FY_RATE_FIELDS.forEach(k=>{ if(fromRates[k]!==undefined&&fromRates[k]!==null) row[k]=fromRates[k]; }); const {error}=await db.from("fy_config").upsert(row,{onConflict:"fiscal_year"}); if(error) throw new Error("Programs were copied, but the rates were not: "+error.message); _fyConfig[to]={...row}; ratesCopied=true; }
+      setResult({n:inserts.length,to,ratesCopied,fees:plan.fees}); setConfirm(false);
+      if(onDone) await onDone();
+    }catch(ex){ setErr(ex.message||"Something went wrong"); }
+    setBusy(false);
+  }
+  const box={border:"1px solid rgba(92,70,43,0.15)",borderRadius:6,padding:14,background:"#fff"};
+  return (
+    <div className="p-5 space-y-4" style={{maxWidth:760}}>
+      <div>
+        <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>New Fiscal Year</div>
+        <div className="text-xs mt-1" style={{color:"#6B5744"}}>Run this once each May.  It copies every active program into the next fiscal year so staff start from last year's setup instead of a blank form.  Nothing in the year you copy from is changed.</div>
+      </div>
+      <div style={box}>
+        <div className="text-xs font-bold mb-2" style={{color:"#5C462B"}}>Step 1.  Pick the year to copy from</div>
+        <div className="flex items-center gap-2 text-sm" style={{color:"#3d2b1a"}}>
+          <select value={from} onChange={e=>{setFrom(e.target.value);setResult(null);setConfirm(false);}} className="text-sm rounded border border-slate-200 px-2 py-1.5 bg-white">{fys.map(y=><option key={y} value={y}>FY {y}</option>)}</select>
+          <span>→ <b>FY {to}</b></span>
+        </div>
+      </div>
+      <div style={box}>
+        <div className="text-xs font-bold mb-2" style={{color:"#5C462B"}}>Step 2.  Check what will happen</div>
+        <ul className="text-xs space-y-1.5" style={{color:"#3d2b1a",listStyle:"disc",paddingLeft:18}}>
+          <li><b>{plan.todo.length}</b> programs will be copied into FY {to}{plan.umbrellas>0?`, ${plan.umbrellas} of them umbrella programs whose sessions keep their schedule and start with no enrollment`:""}.</li>
+          {plan.skip>0&&<li><b>{plan.skip}</b> are already in FY {to} (same name and season) and will be skipped, so running this twice does not create doubles.</li>}
+          <li><b>{plan.fees}</b> have a decided fee on the Master Fee Report.  That fee becomes the FY {to} fee and the decision fields start empty.</li>
+          <li>Actuals start at zero.  Staff, building, room, service category and fee basis carry over.</li>
+          <li>{hasRates?<>FY {to} already has its rates in Formula Config; they are left alone.</>:fromRates?<>FY {to} has no rates yet, so it gets FY {from}'s rates (salary and benefits, overhead, utility rate, infrastructure settings, fee cap) as a starting point.  The time survey starts closed.</>:<>Neither year has rates saved in Formula Config, so the district defaults apply.</>}</li>
+          {plan.archived>0&&<li>{plan.archived} archived programs in FY {from} are left behind.</li>}
+        </ul>
+        <label className="flex items-center gap-2 text-xs mt-3" style={{color:"#3d2b1a"}}><input type="checkbox" checked={carry} onChange={e=>setCarry(e.target.checked)}/>Carry this year's budget numbers forward as the starting budget (staff then adjust them)</label>
+      </div>
+      <div style={box}>
+        <div className="text-xs font-bold mb-2" style={{color:"#5C462B"}}>Step 3.  Run it</div>
+        {err&&<div className="rounded p-2 text-xs mb-2" style={{background:"#FBE3DA",color:"#9A3A12"}}>{err}</div>}
+        {result?<div className="rounded p-3 text-xs" style={{background:"#EEF5E0",color:"#4A6B00"}}><b>Done.</b>  {result.n} programs copied into FY {result.to}{result.fees>0?`, ${result.fees} with their decided fee`:""}{result.ratesCopied?", and the rates were set up in Formula Config":""}.  Staff will find them on the Programs tab under FY {result.to}.</div>
+        :plan.todo.length===0?<div className="text-xs" style={{color:"#8A7A6A"}}>Nothing to copy.  Every active FY {from} program is already in FY {to}.</div>
+        :!confirm?<button onClick={()=>setConfirm(true)} className="text-xs font-bold px-4 py-2 rounded text-white" style={{background:"#5C462B"}}>Copy {plan.todo.length} programs into FY {to}</button>
+        :<div className="flex items-center gap-3 flex-wrap text-xs" style={{color:"#3d2b1a"}}><span>This adds {plan.todo.length} program records to FY {to}.  Go ahead?</span><button disabled={busy} onClick={run} className="font-bold px-4 py-2 rounded text-white" style={{background:"#E35205",opacity:busy?0.6:1}}>{busy?"Copying…":"Yes, copy them"}</button><button disabled={busy} onClick={()=>setConfirm(false)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer"}}>Cancel</button></div>}
+      </div>
+    </div>
+  );
+}
+
 function GrowthGoalsTab({programs, onOpenProgram}){
   // The requirement starts with FY 26-27; earlier years are not tracked
   const GOAL_START="26-27";
@@ -7844,8 +8009,9 @@ function GrowthGoalsTab({programs, onOpenProgram}){
   );
 }
 
-function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigChanged=null}) {
-  const [sec,setSec] = useState("start");
+function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigChanged=null,surveyOpen=false,secRequest=null,onEditProgram=null}) {
+  const [sec,setSec] = useState((secRequest&&secRequest.sec)||"start");
+  useEffect(()=>{if(secRequest&&secRequest.sec)setSec(secRequest.sec);},[secRequest]);
   const workload = [
     {activity:"Program planning & management", pct:"50-60%"},
     {activity:"Meetings / admin",              pct:"15-20%"},
@@ -7915,7 +8081,10 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
           {id:"allocation",label:"💰 Allocation Calculator"},
           {id:"clubhouse",label:"🏫 Clubhouse Allocation"},
           {id:"feereport",label:"📈 Master Fee Report"},
-          ...(isManager?[{id:"growth",label:"🌱 Growth Goals"},{id:"fyconfig",label:"⚙️ Formula Config"},{id:"access",label:"🔑 Staff Access"}]:[]),
+          {id:"datacheck",label:"🔎 Data Check"},
+          {id:"multiseason",label:"📅 Multi-Season"},
+          ...(isManager||surveyOpen?[{id:"survey",label:"⏱ Time Survey"}]:[]),
+          ...(isManager?[{id:"rollover",label:"🗓 New Fiscal Year"},{id:"growth",label:"🌱 Growth Goals"},{id:"fyconfig",label:"⚙️ Formula Config"},{id:"access",label:"🔑 Staff Access"}]:[]),
         ].map(s=>(
           <button key={s.id} onClick={()=>setSec(s.id)}
             className={`px-5 py-3 text-sm font-semibold whitespace-nowrap border-b-2 transition ${sec===s.id?"font-semibold":"border-transparent text-slate-700 hover:text-slate-700"}`}
@@ -8591,8 +8760,8 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                     {[
                       {situation:"One Incode budget line for the full year (e.g. Visual Arts)",season:'Select "All Year"',how:"Enter annual budget numbers. Use the Sessions tab in Actuals to track enrollment per class each quarter."},
                       {situation:"Program runs only one season (e.g. Summer Day Camps)",season:"Select the actual season (Summer)",how:"Enter seasonal budget and actuals. Duplicate for next year's season when ready."},
-                      {situation:"Same program runs in multiple seasons (e.g. Adult Yoga — Fall and Spring)",season:"Create one record per season",how:"Use Multi-Season tab to see trends across both. Duplicate the record to create next season's entry."},
-                      {situation:"Ongoing league (e.g. Adult Volleyball, runs Fall/Winter/Spring)",season:"Create one record per season",how:"Track enrollment per session. Use Multi-Season tab for year-over-year fill rate trends."},
+                      {situation:"Same program runs in multiple seasons (e.g. Adult Yoga — Fall and Spring)",season:"Create one record per season",how:"Use Multi-Season (under Guide & Resources) to see trends across both. Duplicate the record to create next season's entry."},
+                      {situation:"Ongoing league (e.g. Adult Volleyball, runs Fall/Winter/Spring)",season:"Create one record per season",how:"Track enrollment per session. Use Multi-Season (under Guide & Resources) for year-over-year fill rate trends."},
                     ].map((r,i)=>(
                       <tr key={i} className={`border-t border-slate-50 ${i%2===0?"bg-white":"bg-slate-50/50"}`}>
                         <td className="px-4 py-3 text-slate-800 font-medium">{r.situation}</td>
@@ -8701,7 +8870,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                     {type:"Visual Arts (Brushstrokes, Sewing, Fashion Design — one Incode line)",setup:"Umbrella record",season:"All Year",sub:"Sessions tab in Actuals"},
                     {type:"Swim Lessons, Swim Team, Swim Team Prep (separate Incode lines)",setup:"Separate records",season:"Each season",sub:"Allocation Calculator for shared lifeguard cost"},
                     {type:"Aquatics (if one Incode line covers all pool programs)",setup:"Umbrella record",season:"All Year or seasonal",sub:"Sessions tab + Allocation Calculator for lifeguard split"},
-                    {type:"Adult Yoga — runs Fall and Spring",setup:"One record per season",season:"Fall / Spring",sub:"Multi-Season tab for trend view"},
+                    {type:"Adult Yoga — runs Fall and Spring",setup:"One record per season",season:"Fall / Spring",sub:"Multi-Season (Guide & Resources) for trend view"},
                     {type:"Flag Football (Fall only)",setup:"One record",season:"Fall",sub:"Sessions tab if multiple divisions"},
                     {type:"Clubhouse / Preschool (11 sites, one Incode line)",setup:"Umbrella or one record per site",season:"All Year",sub:"Clubhouse Allocation Tool for cost split"},
                     {type:"Summer Day Camps (multiple themes, one budget line)",setup:"Umbrella record",season:"Summer",sub:"Sessions tab — one row per camp theme"},
@@ -8787,7 +8956,19 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
         <ClubhouseAllocationTool db={db} programs={programs} staffName={staffName} onApplied={onConfigChanged}/>
       )}
       {sec==="feereport"&&(
-        <FeeReportTab programs={programs} onOpenProgram={onOpenProgram} staffName={staffName}/>
+        <FeeReportTab programs={programs} onOpenProgram={onOpenProgram} staffName={staffName} isManager={isManager}/>
+      )}
+      {sec==="datacheck"&&(
+        <DataCheckTab programs={programs} onOpenProgram={onOpenProgram} isManager={isManager} staffName={staffName}/>
+      )}
+      {sec==="rollover"&&isManager&&(
+        <RolloverTab programs={programs} db={db} staffName={staffName} onDone={onConfigChanged}/>
+      )}
+      {sec==="multiseason"&&(
+        <MultiSeasonView programs={programs} onEdit={onEditProgram||(()=>{})} staffName={staffName} isManager={isManager}/>
+      )}
+      {sec==="survey"&&(isManager||surveyOpen)&&(
+        <TimeSurveyTab db={db} programs={programs} staffName={staffName} isManager={isManager} onApplied={onConfigChanged}/>
       )}
       {sec==="growth"&&isManager&&(
         <GrowthGoalsTab programs={programs} onOpenProgram={onOpenProgram}/>
@@ -8847,7 +9028,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                   {[
                     {icon:"📊",label:"Dashboard",color:"#5C462B",desc:"Your home screen. Shows all your programs as a list with performance numbers. This is where you'll spend most of your time — checking fill rates, updating status, and spotting anything that needs attention."},
                     {icon:"📁",label:"Programs",color:"#00A9CE",desc:"Where you add new programs and edit existing ones. Think of this as your filing cabinet — every program you run gets an entry here with its enrollment, costs, and revenue."},
-                    {icon:"📅",label:"Multi-Season",color:"#990066",desc:"A side-by-side view of the same program across multiple seasons. Useful when your manager asks how Fall Dance has trended over the past few years."},
+                    {icon:"📅",label:"Multi-Season (under Guide & Resources)",color:"#990066",desc:"A side-by-side view of the same program across multiple seasons. Useful when your manager asks how Fall Dance has trended over the past few years."},
                     {icon:"📚",label:"Guide & Resources",color:"#ffffff",desc:"District standards, formulas, training guide, Capacity Calculator (set program capacity using NRPA/ACSM standards), and Redesign Ideas (27 research-backed strategies when a program needs a change). Start here whenever you have a question."},
                   ].map(t=>(
                     <div key={t.label} className="flex gap-3 p-4 rounded-lg border border-slate-100 bg-slate-50">
@@ -8944,7 +9125,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                         {field:"Commodities",tip:"Supplies, materials, equipment, uniforms, printing — anything physical you buy for the program."},
                         {field:"Contractuals",tip:"Payments to outside vendors or contractors. For example, a hired performer, a DJ, a licensed curriculum provider."},
                         {field:"Custom Cost Lines",tip:"Two extra lines you can label yourself. Use these for anything that doesn't fit above — for example, transportation, food, permits."},
-                        {field:"Facility Hours",tip:"How many hours of district space did this program use? The app charges $3/hour automatically. A 10-week class meeting 2 hrs/week = 20 facility hours."},
+                        {field:"Hours the program runs",tip:"How many hours did this program use the room, building or park? A 10-week class meeting 2 hrs/week = 20 hours. This one number sets the $3/hour utility cost for indoor programs, the infrastructure charge for the room, and the land charge for programs in a park."},
                         {field:"Program Type — Very Important",tip:"This tells the app how much of your full-time staff salary to allocate to this program. If you leave it blank, your staff cost shows as $0 — which makes the program look cheaper than it really is. Use Core Program for regular offerings, Special Event for one-time events."},
                       ].map(r=>(
                         <div key={r.field} className="text-sm">
@@ -9313,7 +9494,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
                     {q:"The Health Score dropped significantly. What should I look for?",a:"Health Score weights cost recovery most heavily (40%), reflecting the 110% fiscal sustainability framework, then fill rate (35%), net P/L (15%), and program mix (10%). A significant drop usually means enrollment fell, cost recovery slipped below targets, or the ratio of Healthy programs declined. Filter by season or area to isolate which segment pulled the score down."},
                     {q:"How do I prepare for an annual report using this app?",a:"Clear all filters to show the full portfolio. Note the Health Score, total Net P/(L), and Subsidy Burden. Use the Classification Mix section for the community-benefit vs. revenue narrative. Export CSV for a full data appendix. Export Season Report as a PDF summary. Admin → Executive Summary has fund-level P&L."},
                     {q:"A staff member left. What happens to their programs?",a:"Their programs stay in the system under their name. You can edit each program and reassign it to a new staff member by changing the Staff Name field. Alternatively, leave them as-is for historical accuracy and create new entries for the replacement's future work."},
-                    {q:"Can I see how a specific program has performed over multiple years?",a:"Yes — use the Multi-Season tab. Search for the program by name and you'll see its enrollment, revenue, fill rate, and cost recovery side-by-side across all seasons it's been offered."},
+                    {q:"Can I see how a specific program has performed over multiple years?",a:"Yes — use Multi-Season, under Guide & Resources. Search for the program by name and you'll see its enrollment, revenue, fill rate, and cost recovery side-by-side across all seasons it's been offered."},
                     {q:"Where do I find the Capacity Calculator?",a:"Guide & Resources → 🧮 Capacity Calculator tab. Select program type, enter room size or staff count, and get NRPA/ACSM/ACA-backed estimates for all 10 program types. Useful when planning a new program or when you want to help a staff member set a realistic capacity."},
                     {q:"How do redesign suggestions work in the Program Review?",a:"When you or a staff member selects Redesign as the decision in a review, a short list of checkboxes appears — ideas tailored to that program's type, fill rate, and cost recovery. Selected ones save with the review. The full list of 26 strategies with detailed explanations is in Guide & Resources → 🔄 Redesign Ideas."},
                     {q:"The Needs Attention queue shows too many programs — can I limit it?",a:"The queue shows all programs with Needs Redesign or Monitor status with no cap. It's sorted Needs Redesign first, then Monitor, each group by lowest fill rate. Use the staff and area filters at the top of the dashboard to scope it down to a specific team or area."},
@@ -10956,11 +11137,13 @@ function rollFeeForward(base, source, year){
   const out={...base};
   if(source.fee_next!=null&&source.fee_next!==""){ out.fee=parseFloat(source.fee_next)||0; if(source.fee_next_nonres!=null&&source.fee_next_nonres!=="") out.fee_ood=parseFloat(source.fee_next_nonres)||null; }
   out.fee_next=null; out.fee_next_nonres=null; out.fee_note="";
+  out.fee_proposed_by=null; out.fee_proposed_at=null; out.fee_approved_by=null; out.fee_approved_at=null;
   return out;
 }
 
 function AppInner() {
   const [tab,setTab]                       = useState("dashboard");
+  const [refSecRequest,setRefSecRequest]   = useState(null);
   const [programs,setPrograms]             = useState([]);
   const [editingProgram,setEditingProgram] = useState(null);
   const [addingProgram,setAddingProgram]   = useState(false);
@@ -11167,11 +11350,8 @@ function AppInner() {
     {id:"dashboard",label:"Dashboard"},
     {id:"programs",label:"Programs"},
     {id:"review",label:"Program Review"},
-    ...(effectiveManager||surveyOpen?[{id:"survey",label:"Time Survey"}]:[]),
-    {id:"history",label:"Multi-Season"},
-    {id:"kpi",label:"Guide & Resources"},
     ...(effectiveManager?[{id:"capital",label:"Capital"}]:[]),
-    ...(effectiveManager?[{id:"development",label:"Development"}]:[]),
+    {id:"kpi",label:"Guide & Resources"},
   ];
   const showingForm = editingProgram||addingProgram;
 
@@ -11232,6 +11412,11 @@ function AppInner() {
               }}>{t.label}</button>
           ))}
         </div>
+        {surveyOpen&&!effectiveManager&&!(tab==="kpi"&&refSecRequest&&refSecRequest.sec==="survey")&&(
+          <div className="max-w-5xl mx-auto px-4 py-2 text-xs" style={{color:"#5C462B",background:"#FBF5EC"}}>
+            <b>The staff time survey is open.</b>  It now lives under Guide &amp; Resources.  <button onClick={()=>{setRefSecRequest({sec:"survey",n:Date.now()});setTab("kpi");setEditingProgram(null);setAddingProgram(false);}} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>Take the survey →</button>
+          </div>
+        )}
       </nav>
 
       <main className="max-w-5xl mx-auto px-4 py-6">
@@ -11278,10 +11463,9 @@ function AppInner() {
                 onCancel={()=>{if(cameFromReview){backToReview();return;} if(editingProgram?.year) setReturnToYear(toFY(editingProgram.year));setEditingProgram(null);setAddingProgram(false);}}
                 saving={saving}/>
             )}
-            {tab==="history"&&(
-              <MultiSeasonView programs={programs} onEdit={p=>{setEditingProgram(p);setTab("programs");}} staffName={staffName} isManager={effectiveManager}/>
-            )}
             {tab==="kpi"&&<Reference isManager={effectiveManager} db={supabase} programs={programs} staffName={staffName}
+              surveyOpen={surveyOpen} secRequest={refSecRequest}
+              onEditProgram={p=>{setEditingProgram(p);setTab("programs");}}
               onConfigChanged={()=>fetchAll()}
               onOpenProgram={p=>{setReviewTarget(null);setEditingProgram(p);setAddingProgram(false);setTab("programs");}}/>}
             {reviewVisited&&(
@@ -11291,10 +11475,6 @@ function AppInner() {
                   onOpenProgram={openProgramFromReview}/>
               </div>
             )}
-            {tab==="survey"&&(
-              <TimeSurveyTab db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager} onApplied={()=>fetchAll()}/>
-            )}
-            {tab==="development"&&effectiveManager&&(<DevTab db={supabase} staffName={staffName}/>)}
             {tab==="capital"&&effectiveManager&&(
               <CapitalTab db={supabase} staffName={staffName} programs={programs}/>
             )}
@@ -11331,6 +11511,9 @@ function capFYtoYear(fy){const m=/^(\d{2})-(\d{2})$/.exec(fy||"");return m?2000+
 function capYearToFY(y){return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;}
 const capMoney=(v,dec=0)=>v===null||v===undefined||isNaN(v)?"—":"$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:dec,minimumFractionDigits:dec});
 const capMoneyK=v=>v===null||v===undefined||isNaN(v)?"—":Math.abs(v)>=1e6?"$"+(v/1e6).toFixed(2)+"M":Math.abs(v)>=1e3?"$"+Math.round(v/1e3)+"k":"$"+Math.round(v);
+const CAP_SCEN_COLORS=["#5C462B","#84BD00","#990066","#F6AB00"];
+// level yearly payment on a loan: principal, rate in percent, term in years
+function capLoanPay(principal,ratePct,term){const P0=parseFloat(principal)||0,r=(parseFloat(ratePct)||0)/100,n=Math.max(1,parseInt(term)||1);if(P0<=0)return 0;return r>0?P0*r/(1-Math.pow(1+r,-n)):P0/n;}
 const capNum=v=>v===null||v===undefined||isNaN(v)?"—":Number(v).toLocaleString("en-US",{maximumFractionDigits:1});
 const capOpen=it=>it.status!=="done"&&it.status!=="removed";
 function capLifeUsed(it,thisYear){if(!it.install_year||!it.useful_life)return null;return (thisYear-it.install_year)/it.useful_life;}
@@ -11371,7 +11554,11 @@ function capSiteSummary(name){
   const rv=open.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
   const bl=open.filter(it=>capIsBacklog(it,thisYear));
   const top=[...open].sort((x,y)=>capRisk(y,thisYear,rules)-capRisk(x,thisYear,rules)).slice(0,3).filter(it=>capRisk(it,thisYear,rules)>=8);
-  return {count:open.length, replValue:rv, pci:rv>0?bl.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)/rv:null, backlogCount:bl.length, top};
+  // work with a funding year first, then the largest items coming due within five years
+  const funded=open.filter(it=>it.funding_fy).sort((x,y)=>String(x.funding_fy).localeCompare(String(y.funding_fy)));
+  const coming=open.filter(it=>!it.funding_fy&&capEffYear(it,thisYear)!==null&&capEffYear(it,thisYear)<=thisYear+5).sort((x,y)=>(parseFloat(y.repl_cost)||0)-(parseFloat(x.repl_cost)||0));
+  const planned=[...funded.map(it=>({name:it.name,when:`funded FY ${it.funding_fy}`,funded:true})),...coming.map(it=>{const e=capEffYear(it,thisYear);return {name:it.name,when:e<=thisYear?"past due, no funding year yet":`due ${e}, no funding year yet`,funded:false};})].slice(0,4);
+  return {count:open.length, replValue:rv, pci:rv>0?bl.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)/rv:null, backlogCount:bl.length, top, planned};
 }
 // Programs that run at a site, rolled up from the cost recovery side
 function capProgramsAt(programs,name,fy){
@@ -11508,10 +11695,10 @@ function CapitalTab({db, staffName="", programs=[]}){
   async function saveConfig(key, value){
     const {error}=await db.from("cap_config").upsert({key,value,updated_by:staffName,updated_at:new Date().toISOString()},{onConflict:"key"});
     if(error){flash("Could not save: "+error.message);return false;}
-    setCfg(prev=>({...prev,[key]:value})); flash("Saved"); return true;
+    setCfg(prev=>({...prev,[key]:value})); _capCfg={..._capCfg,[key]:value}; flash("Saved"); return true;
   }
 
-  const subTabs=[["overview","Overview"],["assets","Parks & Facilities"],["hotlist","Hot List"],["requirement","Requirement"],["fleet","Fleet"],["history","Capital History"],["framework","Framework & Rules"],["acre","Cost per Acre"],["ada","ADA Plan"],["review","Annual Review"],["import","Import"]];
+  const subTabs=[["overview","Overview"],["assets","Parks & Facilities"],["hotlist","Hot List"],["requirement","Requirement"],["fleet","Fleet"],["history","Capital History"],["framework","Framework & Rules"],["acre","Cost per Acre"],["ada","ADA Plan"],["review","Annual Review"],["import","Import"],["development","Development"]];
   const shared={db,thisYear,curFY,weights,rules,esc,soft,cfg,assets,parks,facilities,scored,byName,parkScore,items,openItems,backlogItems,rooms,history,ada,assessment,issues,maintSites,itemsFor,pciFor,replValue,backlog,requirement,renewalPerYear,renewalYears,newConstruction,pci,adaOpen,adaCost,staleCount,totalAcres,totalSqft,saveItem,saveAsset,addItem,addHistory,updateHistory,deleteHistory,saveConfig,flash,staffName,programs,reload:load,selected,setSelected,goto:(v,sel)=>{setView(v);if(sel!==undefined)setSelected(sel);}};
 
   if(!loaded) return <div className="p-6 text-sm" style={{color:"#A09080"}}>Loading capital data…</div>;
@@ -11543,6 +11730,7 @@ function CapitalTab({db, staffName="", programs=[]}){
       {view==="ada"&&<CapAda {...shared}/>}
       {view==="review"&&<CapReview {...shared}/>}
       {view==="import"&&<CapImport {...shared}/>}
+      {view==="development"&&<div style={{margin:"-16px"}}><DevTab db={db} staffName={staffName}/></div>}
     </div>
   );
 }
@@ -11552,6 +11740,16 @@ function CapOverview(P){
   const [budget,setBudget]=useState(Math.round(renewalPerYear/10000)*10000||500000);
   const [inj,setInj]=useState(0);
   const [injYear,setInjYear]=useState(thisYear+1);
+  const [fundView,setFundView]=useState("dollars");
+  const [selYear,setSelYear]=useState(null);
+  const [goalType,setGoalType]=useState("clear");
+  const [goalYear,setGoalYear]=useState(thisYear+9);
+  const [bondOn,setBondOn]=useState(false);
+  const [bondRate,setBondRate]=useState(4);
+  const [bondTerm,setBondTerm]=useState(10);
+  const [bondFromBudget,setBondFromBudget]=useState(false);
+  const [scenName,setScenName]=useState("");
+  const scenarios=Array.isArray(cfg.fund_scenarios)?cfg.fund_scenarios:[];
   const band=capPciBand(pci);
   const target=cfg.pci_target/100;
   const toTarget=pci!==null&&pci>target?backlog-target*replValue:0;
@@ -11561,8 +11759,11 @@ function CapOverview(P){
   const due=years.map(y=>{const rows=openItems.filter(it=>{const e=capEffYear(it,thisYear);return e!==null&&(e===y||(y===thisYear&&e<thisYear));});return {y,count:rows.length,cost:rows.reduce((s,it)=>s+capFuture(it,thisYear,esc),0)*P.soft};});
   const dmax=Math.max(1,...due.map(f=>f.cost));
   // funding model: backlog carried forward at a given budget
-  function model(b,injAmt,injY){let carry=0;return due.map((d,i)=>{const need=carry*(1+esc)+d.cost;let pay=b*Math.pow(1+esc,i);if(injAmt&&years[i]===injY)pay+=injAmt;carry=Math.max(0,need-pay);return carry;});}
-  const atBudget=model(budget,inj,injYear), atRequired=model(requirement,0,0);
+  // ds = debt service taken out of the yearly budget for `term` years after the borrowing year
+  function model(b,injAmt,injY,ds){let carry=0;return due.map((d,i)=>{const need=carry*(1+esc)+d.cost;let pay=b*Math.pow(1+esc,i);if(ds&&ds.pay>0&&years[i]>ds.from&&years[i]<=ds.from+ds.term)pay=Math.max(0,pay-ds.pay);if(injAmt&&years[i]===injY)pay+=injAmt;carry=Math.max(0,need-pay);return carry;});}
+  const bondPay=bondOn?capLoanPay(inj,bondRate,bondTerm):0;
+  const dsArg=bondOn&&bondFromBudget&&inj>0?{pay:bondPay,from:injYear,term:bondTerm}:null;
+  const atBudget=model(budget,inj,injYear,dsArg), atRequired=model(requirement,0,0,null);
   const mmax=Math.max(1,...atBudget,...atRequired);
   const fys=[...new Set(history.map(h=>h.fy))].sort();
   const histByFY=fys.map(fy=>({fy,renew:history.filter(h=>h.fy===fy&&!h.new_construction).reduce((s,h)=>s+(parseFloat(h.total)||0),0),newc:history.filter(h=>h.fy===fy&&h.new_construction).reduce((s,h)=>s+(parseFloat(h.total)||0),0)}));
@@ -11613,6 +11814,7 @@ function CapOverview(P){
           <span>FY {nextFY}: <b>{capMoneyK(sum(nxt))}</b> on {nxt.length} items</span>
           <span>Requirement: <b>{capMoneyK(requirement)}</b> a year{nxt.length>0?<>, so next year's ask is <b style={{color:sum(nxt)>=requirement?"#4A6B00":"#8A5E00"}}>{Math.round(sum(nxt)/requirement*100)}%</b> of it</>:""}</span>
           <span>Programs with a building or park set: <b>{inBuildings}</b> of {total}{inBuildings<total?<button onClick={()=>goto("assets")} className="ml-1 font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>(set them on each program's form)</button>:""}</span>
+          {[["review_site_box","Site condition and planned work in program reviews"],["fee_report_infra","Infrastructure preview on the Master Fee Report"]].map(([k,label])=>{const on=cfg[k]===undefined||cfg[k]===null?true:!!cfg[k];return <span key={k}>{label}: <b style={{color:on?"#4A6B00":"#8A5E00"}}>{on?"shown":"hidden"}</b> <button onClick={()=>P.saveConfig(k,!on)} className="ml-1 font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>({on?"turn off":"turn on"})</button></span>;})}
           {(()=>{const on=getFyConfig(curFY).capitalInTotal;return <span>Infrastructure charge FY {curFY}: <b style={{color:on?"#4A6B00":"#8A5E00"}}>{on?"counts in cost recovery":"shown alongside only"}</b> <button onClick={async()=>{const {error}=await P.db.from("fy_config").upsert({fiscal_year:curFY,capital_in_total:!on},{onConflict:"fiscal_year"});if(error){P.flash("Could not save: "+error.message);return;}_fyConfig[curFY]={...(_fyConfig[curFY]||{fiscal_year:curFY}),capital_in_total:!on};P.flash(on?"Infrastructure now shown alongside only":"Infrastructure now counts in cost recovery");}} className="ml-1 font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>({on?"turn off":"turn on"})</button></span>;})()}
         </div>);
     })()}
@@ -11653,14 +11855,45 @@ function CapOverview(P){
         const zi=atBudget.findIndex(v=>v<1000);
         const clearedYear=zi>=0?years[zi]:null;
         const pctReq=requirement>0?Math.round(budget/requirement*100):0;
-        const PL=52,PR=14,PT=12,PB=22,VW=680,VH=230,xa=PL,xb=VW-PR,ya=PT,yb=VH-PB;
+        const rvAt=i=>replValue*Math.pow(1+esc,i);
+        const asIdx=arr=>arr.map((v,i)=>rvAt(i)>0?v/rvAt(i):0);
+        const isIdx=fundView==="index";
+        const serA=isIdx?asIdx(atBudget):atBudget, serR=isIdx?asIdx(atRequired):atRequired;
+        const scen=scenarios.map((sc,k)=>{const dsP=sc.bond?capLoanPay(sc.inj,sc.rate,sc.term):0;const arr=model(sc.budget,sc.inj,sc.injYear,sc.bond&&sc.fromBudget?{pay:dsP,from:sc.injYear,term:sc.term}:null);return {...sc,color:CAP_SCEN_COLORS[k%CAP_SCEN_COLORS.length],arr,ser:isIdx?asIdx(arr):arr};});
+        const dataMax=Math.max(1e-9,...serA,...serR,...scen.flatMap(sc=>sc.ser));
+        const PL=58,PR=14,PT=14,PB=22,VW=680,VH=280,xa=PL,xb=VW-PR,ya=PT,yb=VH-PB;
+        let step,top,tickLabel;
+        if(isIdx){step=dataMax>0.6?0.2:0.1;top=Math.max(0.4,Math.ceil(dataMax/step-1e-9)*step);tickLabel=v=>`${Math.round(v*100)}%`;}
+        else{const rawStep=dataMax/7,mag=Math.pow(10,Math.floor(Math.log10(Math.max(1,rawStep)))),nrm=rawStep/mag;step=(nrm<=1?1:nrm<=2?2:nrm<=2.5?2.5:nrm<=5?5:10)*mag;top=Math.max(step,Math.ceil(dataMax/step-1e-9)*step);tickLabel=v=>v===0?"$0":v>=1000000?`$${+(v/1000000).toFixed(2)}M`:`$${Math.round(v/1000)}k`;}
+        const ticks=Array.from({length:Math.round(top/step)+1},(_,k)=>k*step);
+        const fmt=v=>isIdx?`${Math.round(v*100)}%`:capMoneyK(v);
         const xF=i=>xa+(i/9)*(xb-xa);
-        const yF=v=>yb-(Math.min(v,mmax)/mmax)*(yb-ya);
+        const yF=v=>yb-(Math.min(v,top)/top)*(yb-ya);
         const poly=arr=>arr.map((v,i)=>`${xF(i).toFixed(1)},${yF(v).toFixed(1)}`).join(" ");
-        const areaPts=`${xa},${yb} `+atBudget.map((v,i)=>`${xF(i).toFixed(1)},${yF(v).toFixed(1)}`).join(" ")+` ${xb},${yb}`;
+        const areaPts=`${xa},${yb} `+poly(serA)+` ${xb},${yb}`;
+        const colW=(xb-xa)/9;
+        // what it would take: the lowest yearly budget that meets the goal by the chosen year
+        const gi=Math.max(0,years.indexOf(goalYear));
+        const goalLimit=goalType==="clear"?1000:target*rvAt(gi);
+        const meets=b=>model(b,inj,injYear,dsArg)[gi]<=goalLimit;
+        let needBudget=null;
+        if(meets(0)) needBudget=0; else { let lo=0,hi=Math.max(1000000,requirement*2); let guard=0; while(!meets(hi)&&guard<12){hi*=2;guard++;} if(meets(hi)){ for(let k=0;k<40;k++){const mid=(lo+hi)/2; if(meets(mid))hi=mid; else lo=mid;} needBudget=Math.ceil(hi/5000)*5000; } }
+        // what is due in the clicked year
+        const si=selYear===null?-1:years.indexOf(selYear);
+        const selRows=si<0?[]:openItems.filter(it=>{const e=capEffYear(it,thisYear);return e!==null&&(e===selYear||(selYear===thisYear&&e<thisYear));}).map(it=>({it,cost:capFuture(it,thisYear,esc)*P.soft,eff:capEffYear(it,thisYear)})).sort((a,b)=>b.cost-a.cost);
+        const selTotal=selRows.reduce((s,r)=>s+r.cost,0);
+        const pill=(on)=>({padding:"3px 10px",borderRadius:4,fontSize:12,fontWeight:700,cursor:"pointer",border:"1px solid rgba(92,70,43,0.2)",background:on?"#5C462B":"#fff",color:on?"#fff":"#5C462B"});
         return (<>
-          <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Funding model: move the slider to see where the backlog goes</div>
-          <div className="text-xs mb-3" style={{color:"#8A7A6A"}}>Set how much the district puts toward capital each year.  Each year adds what comes due, the budget pays it down, and what is left carries forward and inflates at {(esc*100).toFixed(0)}%.</div>
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div>
+              <div className="text-sm font-bold" style={{color:"#3d2b1a"}}>Funding model: move the slider to see where the backlog goes</div>
+              <div className="text-xs mb-3" style={{color:"#8A7A6A"}}>Set how much the district puts toward capital each year.  Each year adds what comes due, the budget pays it down, and what is left carries forward and inflates at {(esc*100).toFixed(0)}%.</div>
+            </div>
+            <div className="flex gap-1 mb-2">
+              <button onClick={()=>setFundView("dollars")} style={pill(!isIdx)}>Backlog in dollars</button>
+              <button onClick={()=>setFundView("index")} style={pill(isIdx)}>Condition index</button>
+            </div>
+          </div>
           <div className="flex items-center gap-3 flex-wrap mb-2">
             <div style={{minWidth:140}}>
               <div style={{fontSize:26,fontWeight:800,color:"#E35205",lineHeight:1.05}}>{capMoneyK(budget)}<span style={{fontSize:13,fontWeight:600,color:"#8A7A6A"}}>/yr</span></div>
@@ -11673,29 +11906,95 @@ function CapOverview(P){
             <label className="text-xs font-bold" style={{color:"#5C462B"}}>Exact<input type="number" step="25000" value={budget} onChange={e=>setBudget(parseFloat(e.target.value)||0)} className="text-xs rounded px-2 py-1.5 ml-2 font-normal" style={{...capInput,width:120}}/></label>
           </div>
           <svg viewBox={`0 0 ${VW} ${VH}`} style={{width:"100%",height:"auto",display:"block"}}>
-            {[0,0.5,1].map((f,k)=>{const yy=yb-f*(yb-ya);return <g key={k}><line x1={xa} y1={yy} x2={xb} y2={yy} stroke="#EBE5DC"/><text x={xa-6} y={yy+3} textAnchor="end" fontSize="10" fill="#A09080" fontFamily="monospace">{capMoneyK(mmax*f)}</text></g>;})}
-            {years.map((y,i)=>(<text key={y} x={xF(i)} y={VH-6} textAnchor="middle" fontSize="9" fill="#A09080">{"'"+String(y).slice(2)}</text>))}
-            <polygon points={areaPts} fill="#E35205" opacity="0.09"/>
-            <polyline points={poly(atRequired)} fill="none" stroke="#00A9CE" strokeWidth="2" strokeDasharray="5 4"/>
-            <polyline points={poly(atBudget)} fill="none" stroke="#E35205" strokeWidth="2.5"/>
-            {atBudget.map((v,i)=>(<circle key={i} cx={xF(i)} cy={yF(v)} r="3" fill="#E35205"/>))}
+            {isIdx&&<g>
+              <rect x={xa} y={yF(Math.min(top,0.2))} width={xb-xa} height={yb-yF(Math.min(top,0.2))} fill="#84BD00" opacity="0.10"/>
+              <rect x={xa} y={yF(Math.min(top,0.3))} width={xb-xa} height={yF(0.2)-yF(Math.min(top,0.3))} fill="#F6AB00" opacity="0.12"/>
+              <rect x={xa} y={ya} width={xb-xa} height={yF(0.3)-ya} fill="#E35205" opacity="0.07"/>
+              <text x={xa+5} y={yF(0.2)+11} textAnchor="start" fontSize="9.5" fill="#4A6B00" fontWeight="700">Good, 20% and under</text>
+              <text x={xa+5} y={yF(0.3)+11} textAnchor="start" fontSize="9.5" fill="#8A5E00" fontWeight="700">Fair</text>
+              <text x={xa+5} y={ya+11} textAnchor="start" fontSize="9.5" fill="#B8420A" fontWeight="700">Poor, 30% and up</text>
+            </g>}
+            {ticks.map((v,k)=>{const yy=yF(v);return <g key={k}><line x1={xa} y1={yy} x2={xb} y2={yy} stroke="#EBE5DC"/><text x={xa-6} y={yy+3} textAnchor="end" fontSize="10" fill="#8A7A6A" fontFamily="monospace">{tickLabel(v)}</text></g>;})}
+            {si>=0&&<rect x={xF(si)-colW/2} y={ya} width={colW} height={yb-ya} fill="#5C462B" opacity="0.07"/>}
+            {years.map((y,i)=>(<text key={y} x={xF(i)} y={VH-6} textAnchor="middle" fontSize="9" fontWeight={selYear===y?800:400} fill={selYear===y?"#3d2b1a":"#A09080"}>{"'"+String(y).slice(2)}</text>))}
+            {!isIdx&&<polygon points={areaPts} fill="#E35205" opacity="0.09"/>}
+            {scen.map(sc=>(<polyline key={sc.id} points={poly(sc.ser)} fill="none" stroke={sc.color} strokeWidth="1.6" opacity="0.9"/>))}
+            <polyline points={poly(serR)} fill="none" stroke="#00A9CE" strokeWidth="2" strokeDasharray="5 4"/>
+            <polyline points={poly(serA)} fill="none" stroke="#E35205" strokeWidth="2.5"/>
+            {serA.map((v,i)=>(<g key={i}><circle cx={xF(i)} cy={yF(v)} r={selYear===years[i]?4.5:3} fill="#E35205"/>{(i===0||i===9||i%3===0)&&<text x={xF(i)} y={yF(v)-7} textAnchor={i===0?"start":i===9?"end":"middle"} fontSize="9.5" fontWeight="700" fill="#B8420A">{fmt(v)}</text>}</g>))}
             {clearedYear!==null&&<g><line x1={xF(zi)} y1={ya} x2={xF(zi)} y2={yb} stroke="#4A6B00" strokeWidth="1" strokeDasharray="3 3"/><text x={xF(zi)} y={ya+9} textAnchor="middle" fontSize="10" fill="#4A6B00" fontWeight="700">cleared {clearedYear}</text></g>}
+            {years.map((y,i)=>(<rect key={"hit"+y} x={xF(i)-colW/2} y={ya} width={colW} height={VH-ya} fill="transparent" style={{cursor:"pointer"}} onClick={()=>setSelYear(selYear===y?null:y)}><title>{`${y}: ${fmt(serA[i])} on your plan, ${fmt(serR[i])} at the full requirement.  Click to see what comes due.`}</title></rect>))}
           </svg>
           <div className="flex gap-4 text-xs mt-1 flex-wrap" style={{color:"#6B5744"}}>
             <span><span style={{display:"inline-block",width:18,height:3,background:"#E35205",verticalAlign:"middle",marginRight:5}}/>Your plan</span>
             <span><span style={{display:"inline-block",width:18,borderTop:"2px dashed #00A9CE",verticalAlign:"middle",marginRight:5}}/>Full requirement ({capMoneyK(requirement)}/yr)</span>
+            {scen.map(sc=>(<span key={sc.id}><span style={{display:"inline-block",width:18,height:2,background:sc.color,verticalAlign:"middle",marginRight:5}}/>{sc.name}</span>))}
+            <span style={{color:"#A09080"}}>Click any year to see what comes due.</span>
           </div>
           <div className="rounded p-2 mt-2 text-xs" style={{background:"#FBF5EC",color:"#3d2b1a"}}>
-            At <b>{capMoneyK(budget)}</b> a year{inj>0?<> plus a one time <b>{capMoneyK(inj)}</b> in {injYear}</>:""}, the backlog <b>{dir}</b> from {capMoneyK(backlog)} today to <b>{capMoneyK(end)}</b> in {thisYear+9}{clearedYear!==null?<>, and is <b style={{color:"#4A6B00"}}>cleared by {clearedYear}</b></>:""}.  The full requirement would leave {capMoneyK(atRequired[9])}.
+            At <b>{capMoneyK(budget)}</b> a year{inj>0?<> plus a one time <b>{capMoneyK(inj)}</b> in {injYear}{bondOn?" (borrowed)":""}</>:""}, the backlog <b>{dir}</b> from {capMoneyK(backlog)} today to <b>{capMoneyK(end)}</b> in {thisYear+9}{clearedYear!==null?<>, and is <b style={{color:"#4A6B00"}}>cleared by {clearedYear}</b></>:""}.  {replValue>0?<>That is a condition index of <b>{Math.round(end/rvAt(9)*100)}%</b> ({capPciBand(end/rvAt(9)).t}).  </>:""}The full requirement would leave {capMoneyK(atRequired[9])}.
           </div>
-          <div className="flex items-center gap-2 flex-wrap mt-2 text-xs" style={{color:"#5C462B"}}>
-            <span className="font-bold">Try a one time investment:</span>
-            <input type="number" step="100000" placeholder="amount" value={inj||""} onChange={e=>setInj(parseFloat(e.target.value)||0)} className="rounded px-2 py-1" style={{...capInput,width:120}}/>
-            <span>in</span>
-            <select value={injYear} onChange={e=>setInjYear(parseInt(e.target.value)||thisYear)} className="rounded px-2 py-1" style={capInput}>{years.map(y=><option key={y} value={y}>{y}</option>)}</select>
-            {inj>0&&<button onClick={()=>setInj(0)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>clear</button>}
+          {si>=0&&(
+            <div className="rounded p-3 mt-2 text-xs" style={{border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
+              <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
+                <b>What comes due in {selYear}: {capMoneyK(selTotal)} across {selRows.length} assets{selYear===thisYear?" (includes everything already past due)":""}</b>
+                <button onClick={()=>setSelYear(null)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>close</button>
+              </div>
+              {selRows.length===0?<div style={{color:"#8A7A6A"}}>Nothing comes due this year.  The backlog shown is carried over from earlier years.</div>:
+              <table style={{width:"100%",borderCollapse:"collapse"}}><tbody>
+                {selRows.slice(0,8).map(r=>(<tr key={r.it.id} style={{borderTop:"1px solid #F0EBE3"}}><td style={{padding:"3px 6px 3px 0"}}>{r.it.name}</td><td style={{padding:"3px 6px",color:"#8A7A6A"}}>{r.it.facility||r.it.location||""}</td><td style={{padding:"3px 6px",color:"#8A7A6A"}}>{r.eff<thisYear?`due ${r.eff}`:""}</td><td style={{padding:"3px 0",textAlign:"right",fontFamily:"monospace"}}>{capMoneyK(r.cost)}</td></tr>))}
+              </tbody></table>}
+              {selRows.length>8&&<div className="mt-1" style={{color:"#8A7A6A"}}>and {selRows.length-8} more{selRows.slice(8).reduce((s,r)=>s+r.cost,0)>0?<>, {capMoneyK(selRows.slice(8).reduce((s,r)=>s+r.cost,0))} together</>:""}.  <button onClick={()=>goto("hotlist")} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>Open the Hot List →</button></div>}
+            </div>
+          )}
+          <div className="grid gap-2 mt-2 md:grid-cols-2">
+            <div className="rounded p-3 text-xs" style={{border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
+              <div className="font-bold mb-1">What would it take?</div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <select value={goalType} onChange={e=>setGoalType(e.target.value)} className="rounded px-2 py-1" style={capInput}><option value="clear">Clear the backlog</option><option value="target">Reach the {cfg.pci_target}% condition target</option></select>
+                <span>by</span>
+                <select value={goalYear} onChange={e=>setGoalYear(parseInt(e.target.value)||thisYear+9)} className="rounded px-2 py-1" style={capInput}>{years.slice(1).map(y=><option key={y} value={y}>{y}</option>)}</select>
+              </div>
+              <div className="mt-2">{needBudget===null?<>No yearly amount in range gets there by {goalYear}.</>:needBudget===0?<>The one time investment alone gets there by {goalYear}.</>:<>It takes <b style={{color:"#E35205",fontSize:14}}>{capMoneyK(needBudget)}</b> a year{inj>0?<>, with the one time {capMoneyK(inj)} in {injYear}</>:""}.  That is {requirement>0?Math.round(needBudget/requirement*100):0}% of the requirement and {renewalPerYear>0?(needBudget/renewalPerYear).toFixed(1):"—"} times the ten year average spend.  <button onClick={()=>setBudget(needBudget)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>Set the slider to this</button></>}</div>
+            </div>
+            <div className="rounded p-3 text-xs" style={{border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
+              <div className="font-bold mb-1">One time investment</div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <input type="number" step="100000" placeholder="amount" value={inj||""} onChange={e=>setInj(parseFloat(e.target.value)||0)} className="rounded px-2 py-1" style={{...capInput,width:120}}/>
+                <span>in</span>
+                <select value={injYear} onChange={e=>setInjYear(parseInt(e.target.value)||thisYear)} className="rounded px-2 py-1" style={capInput}>{years.map(y=><option key={y} value={y}>{y}</option>)}</select>
+                {inj>0&&<button onClick={()=>setInj(0)} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0}}>clear</button>}
+              </div>
+              <label className="flex items-center gap-2 mt-2"><input type="checkbox" checked={bondOn} onChange={e=>setBondOn(e.target.checked)}/>It is borrowed (bond or debt certificate)</label>
+              {bondOn&&<div className="mt-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span>Rate</span><input type="number" step="0.25" value={bondRate} onChange={e=>setBondRate(parseFloat(e.target.value)||0)} className="rounded px-2 py-1" style={{...capInput,width:64}}/><span>% for</span>
+                  <input type="number" step="1" value={bondTerm} onChange={e=>setBondTerm(Math.max(1,parseInt(e.target.value)||1))} className="rounded px-2 py-1" style={{...capInput,width:56}}/><span>years</span>
+                </div>
+                {inj>0?<div className="mt-1">Debt service is <b>{capMoneyK(bondPay)}</b> a year for {bondTerm} years, {capMoneyK(Math.max(0,bondPay*bondTerm-inj))} of it interest.</div>:<div className="mt-1" style={{color:"#8A7A6A"}}>Enter an amount to see the debt service.</div>}
+                <label className="flex items-center gap-2 mt-1"><input type="checkbox" checked={bondFromBudget} onChange={e=>setBondFromBudget(e.target.checked)}/>Pay the debt service out of the yearly capital budget</label>
+              </div>}
+            </div>
           </div>
-          <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>The requirement is the sum of every asset's replacement cost divided by its useful life, the reserve study method.</div>
+          <div className="rounded p-3 mt-2 text-xs" style={{border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <b>Saved scenarios</b>
+              <input value={scenName} onChange={e=>setScenName(e.target.value)} placeholder="name this one, e.g. Referendum" className="rounded px-2 py-1" style={{...capInput,width:220}}/>
+              <button disabled={!scenName.trim()||scenarios.length>=4} onClick={async()=>{const next=[...scenarios,{id:Date.now(),name:scenName.trim(),budget,inj,injYear,bond:bondOn,rate:bondRate,term:bondTerm,fromBudget:bondFromBudget}];if(await P.saveConfig("fund_scenarios",next))setScenName("");}} className="font-bold px-2 py-1 rounded" style={{...capBtn(true),opacity:(!scenName.trim()||scenarios.length>=4)?0.5:1}}>Save what is on the graph</button>
+              {scenarios.length>=4&&<span style={{color:"#8A7A6A"}}>Four is the limit; remove one to add another.</span>}
+            </div>
+            {scen.length===0?<div className="mt-1" style={{color:"#8A7A6A"}}>Save a setting to keep it on the graph next to the others, for example current spend, the full requirement and a referendum.</div>:
+            <table style={{width:"100%",borderCollapse:"collapse",marginTop:6}}><tbody>
+              {scen.map(sc=>(<tr key={sc.id} style={{borderTop:"1px solid #F0EBE3"}}>
+                <td style={{padding:"4px 6px 4px 0"}}><span style={{display:"inline-block",width:10,height:10,background:sc.color,borderRadius:2,marginRight:6}}/><b>{sc.name}</b></td>
+                <td style={{padding:"4px 6px",color:"#6B5744"}}>{capMoneyK(sc.budget)}/yr{sc.inj>0?` + ${capMoneyK(sc.inj)} in ${sc.injYear}${sc.bond?" (borrowed)":""}`:""}</td>
+                <td style={{padding:"4px 6px",textAlign:"right",fontFamily:"monospace"}}>{capMoneyK(sc.arr[9])} in {thisYear+9}</td>
+                <td style={{padding:"4px 6px",textAlign:"right",fontFamily:"monospace"}}>{replValue>0?Math.round(sc.arr[9]/rvAt(9)*100)+"%":""}</td>
+                <td style={{padding:"4px 0",textAlign:"right",whiteSpace:"nowrap"}}><button onClick={()=>{setBudget(sc.budget);setInj(sc.inj||0);setInjYear(sc.injYear||thisYear+1);setBondOn(!!sc.bond);setBondRate(sc.rate??4);setBondTerm(sc.term||10);setBondFromBudget(!!sc.fromBudget);}} className="font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",padding:0,marginRight:10}}>load</button><button onClick={()=>P.saveConfig("fund_scenarios",scenarios.filter(x=>x.id!==sc.id))} className="font-bold" style={{color:"#9A3A12",background:"none",border:"none",cursor:"pointer",padding:0}}>remove</button></td>
+              </tr>))}
+            </tbody></table>}
+          </div>
+          <div className="text-xs mt-2" style={{color:"#8A7A6A"}}>The requirement is the sum of every asset's replacement cost divided by its useful life, the reserve study method.  The condition index is the backlog divided by replacement value, with replacement value growing at the same {(esc*100).toFixed(0)}% a year.</div>
         </>);
       })()}
     </div>
