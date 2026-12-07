@@ -4488,7 +4488,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
 }
 
 // ─── Programs List ────────────────────────────────────────────────────────────
-function ProgramsList({programs,isManager,staffName,onEdit,onAdd,onBulkDup,onDupSingle,onBulkArchive,onBulkDelete,filters,onFiltersChange,search,onSearchChange,showArchived,onShowArchivedChange}) {
+function ProgramsList({programs,isManager,staffName,onEdit,onAdd,onBulkDup,onDupSingle,onBulkArchive,onBulkReassign=null,onBulkDelete,filters,onFiltersChange,search,onSearchChange,showArchived,onShowArchivedChange}) {
   // Filters are lifted to App so they persist across program open/close
   // Fall back to local state if props not provided (backwards compat)
   const [localFilters,setLocalFilters] = useState({staff:new Set(),area:new Set(),season:new Set(),year:new Set()});
@@ -4565,6 +4565,15 @@ function ProgramsList({programs,isManager,staffName,onEdit,onAdd,onBulkDup,onDup
             }} className="text-xs font-semibold px-3 py-1.5 rounded border transition" style={{borderColor:"#64748b",color:"#64748b"}}>
               Archive Selected
             </button>
+          )}
+          {isManager&&onBulkReassign&&(
+            <select value="" onChange={e=>{let to=e.target.value; if(!to) return; if(to==="__new"){ to=(window.prompt("Reassign to which staff member?  Type the name exactly as they sign in.")||"").trim(); if(!to) return; }
+              if(window.confirm(`Reassign ${selected.size} program${selected.size!==1?"s":""} to ${to}?`)){ onBulkReassign([...selected],to); clearSelect(); }}}
+              className="text-xs font-semibold px-2 py-1.5 rounded border bg-white" style={{borderColor:"#007A99",color:"#007A99"}} title="Moves the selected programs to another staff member.  Co-staff is not changed.">
+              <option value="">Reassign selected to…</option>
+              {allStaff.map(n=><option key={n} value={n}>{n}</option>)}
+              <option value="__new">Someone not listed…</option>
+            </select>
           )}
           {showArchived&&onBulkArchive&&(
             <button onClick={()=>{
@@ -7196,7 +7205,11 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
     return map;
   },[programs,currentFY]);
 
-  const activeProgs = useMemo(()=>programs.filter(p=>!p.is_archived&&!p.is_deleted&&toFY(p.year)===currentFY),[programs,currentFY]);
+  // Staff see only the programs they run or co-run; managers see everything
+  const staffKey=n=>(n||"").trim().toLowerCase().replace(/\s+/g," ");
+  const meKey=staffKey(me);
+  const fyProgsAll = useMemo(()=>programs.filter(p=>!p.is_archived&&!p.is_deleted&&toFY(p.year)===currentFY),[programs,currentFY]);
+  const activeProgs = useMemo(()=>isManager?fyProgsAll:fyProgsAll.filter(p=>[p.staff_name,p.co_staff_name].some(n=>staffKey(n)===meKey)),[fyProgsAll,isManager,meKey]);
   const areas = useMemo(()=>[...new Set(activeProgs.map(p=>p.area).filter(Boolean))].sort(),[activeProgs]);
   const cats  = useMemo(()=>[...new Set(activeProgs.map(p=>p.service_category).filter(Boolean))].sort(),[activeProgs]);
 
@@ -7247,7 +7260,6 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
     return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, suggestedOOD, sugReason, sug, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, breakEven, capacity, fillRate, waitlist, marketFee, aboveMarket, feeBasis, proposedBy, proposedAt, approvedBy, approvedAt, approved, departure, needsReason, hist, lastChanged, contractual:!!p.fee_contractual, note:p.fee_note||""};
   }),[activeProgs, ov]);
 
-  const staffKey=n=>(n||"").trim().toLowerCase().replace(/\s+/g," ");
   const staffOpts=useMemo(()=>{const m={};built.forEach(r=>[r.p.staff_name,r.p.co_staff_name].forEach(n=>{const k=staffKey(n);if(k&&!m[k])m[k]=(n||"").trim();}));return Object.keys(m).sort().map(k=>({key:k,name:m[k]}));},[built]);
 
   const rows = useMemo(()=>{
@@ -7478,11 +7490,12 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
         ))}
       </div>
 
+      {!isManager&&<div className="text-xs rounded px-3 py-2" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#5C462B"}}>Showing your programs only: {activeProgs.length} of {fyProgsAll.length} in this fiscal year, where you are the staff member or co-staff.  If one of yours is missing, ask a manager to check the staff name on it.</div>}
       <div className="flex flex-wrap gap-3 items-center">
         {[
           {label:"Area",       val:filterArea, set:setFilterArea,  opts:["All",...areas]},
           {label:"Category",   val:filterCat,  set:setFilterCat,   opts:["All",...cats]},
-          {label:"Staff",      val:filterStaff,set:setFilterStaff, opts:["All",...staffOpts.map(x=>x.key)], names:Object.fromEntries(staffOpts.map(x=>[x.key,x.name]))},
+          ...(isManager?[{label:"Staff",      val:filterStaff,set:setFilterStaff, opts:["All",...staffOpts.map(x=>x.key)], names:Object.fromEntries(staffOpts.map(x=>[x.key,x.name]))}]:[]),
         ].map(f=>(
           <label key={f.label} className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>{f.label}:
             <select value={f.val} onChange={e=>f.set(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
@@ -9511,7 +9524,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onAddProg
                     {q:"A program shows Needs Redesign but the staff member says it went great. How do I reconcile that?",a:"Check whether actuals have been updated. If Actual Enrollment and Actual Revenue are still blank or showing budgeted numbers, the status is based on pre-program estimates. Ask the staff member to update their actuals first — then revisit the status."},
                     {q:"The Health Score dropped significantly. What should I look for?",a:"Health Score weights cost recovery most heavily (40%), reflecting the 110% fiscal sustainability framework, then fill rate (35%), net P/L (15%), and program mix (10%). A significant drop usually means enrollment fell, cost recovery slipped below targets, or the ratio of Healthy programs declined. Filter by season or area to isolate which segment pulled the score down."},
                     {q:"How do I prepare for an annual report using this app?",a:"Clear all filters to show the full portfolio. Note the Health Score, total Net P/(L), and Subsidy Burden. Use the Classification Mix section for the community-benefit vs. revenue narrative. Export CSV for a full data appendix. Export Season Report as a PDF summary. Admin → Executive Summary has fund-level P&L."},
-                    {q:"A staff member left. What happens to their programs?",a:"Their programs stay in the system under their name. You can edit each program and reassign it to a new staff member by changing the Staff Name field. Alternatively, leave them as-is for historical accuracy and create new entries for the replacement's future work."},
+                    {q:"A staff member left. What happens to their programs?",a:"Their programs stay in the system under their name. On the Programs tab, check the boxes on their programs and use the Reassign selected to… menu to move them to another staff member in one step.  For a single program, open it and change the Staff Member field on Program Info.  Staff only see their own programs on the Master Fee Report, so reassign before fee season.  Alternatively, leave them as-is for historical accuracy and create new entries for the replacement's future work."},
                     {q:"Can I see how a specific program has performed over multiple years?",a:"Yes — use Multi-Season, under Guide & Resources. Search for the program by name and you'll see its enrollment, revenue, fill rate, and cost recovery side-by-side across all seasons it's been offered."},
                     {q:"Where do I find the Capacity Calculator?",a:"Guide & Resources → 🧮 Capacity Calculator tab. Select program type, enter room size or staff count, and get NRPA/ACSM/ACA-backed estimates for all 10 program types. Useful when planning a new program or when you want to help a staff member set a realistic capacity."},
                     {q:"How do redesign suggestions work in the Program Review?",a:"When you or a staff member selects Redesign as the decision in a review, a short list of checkboxes appears — ideas tailored to that program's type, fill rate, and cost recovery. Selected ones save with the review. The full list of 26 strategies with detailed explanations is in Guide & Resources → 🔄 Redesign Ideas."},
@@ -11260,6 +11273,9 @@ function AppInner() {
         if(cameFromReview){ backToReview(); }
         else { setEditingProgram(null); setAddingProgram(false); setTab("programs"); }
       } else {
+        const nk=x=>(x||"").trim().toLowerCase().replace(/\s+/g," ");
+        const twin=(programs||[]).find(x=>!x.is_deleted&&nk(x.name)===nk(data.name)&&toFY(x.year)===toFY(data.year)&&(x.season||"")===(data.season||""));
+        if(twin&&!window.confirm(`"${twin.name}" already exists for ${twin.season||"this season"} FY ${toFY(twin.year)} under ${twin.staff_name||"no staff name"}${twin.is_archived?" (archived)":""}.  Add another one anyway?`)){ setSaving(false); return; }
         const{data:inserted,error:e}=await supabase.from("programs").insert(data).select().single();
         if(e) throw e;
         await fetchAll(); setAddingProgram(false);
@@ -11316,6 +11332,15 @@ function AppInner() {
     setSaving(true);
     const {error}=await supabase.from("programs").update({is_archived: archive}).in("id", ids);
     if(error) setError("Failed to bulk "+(archive?"archive":"restore")+": "+error.message);
+    else await fetchAll();
+    setSaving(false);
+  };
+
+  const handleBulkReassign = async (ids, name) => {
+    if(!ids.length||!(name||"").trim()) return;
+    setSaving(true);
+    const {error}=await supabase.from("programs").update({staff_name:name.trim()}).in("id", ids);
+    if(error) setError("Failed to reassign: "+error.message);
     else await fetchAll();
     setSaving(false);
   };
@@ -11463,6 +11488,7 @@ function AppInner() {
                 search={plSearch} onSearchChange={setPlSearch}
                 showArchived={plShowArchived} onShowArchivedChange={setPlShowArchived}
                 onBulkArchive={handleBulkArchive}
+                onBulkReassign={handleBulkReassign}
                 onBulkDelete={handleBulkDelete}/>
             )}
             {tab==="programs"&&showingForm&&(
