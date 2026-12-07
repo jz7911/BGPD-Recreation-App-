@@ -185,6 +185,9 @@ let _capAssets = {};   // name → {kind, park, capital_rate_per_hr}
 let _capItems  = [];   // cap_items (open and closed) with the columns the summaries need
 let _capCfg    = {};   // cap_config key → value
 let _capRooms  = [];   // cap_rooms: facility, room, sqft
+// A program held somewhere the district does not own or maintain: no utility, land or infrastructure cost
+const OFF_SITE="Not on park district property";
+const isOffSite=p=>!!p&&p.facility===OFF_SITE;
 function capAssetFor(name){ return name ? (_capAssets[name]||null) : null; }
 // On/off switches a manager sets once for everyone, kept in cap_config
 const capSwitch=(key,def=true)=>(_capCfg[key]===undefined||_capCfg[key]===null)?def:!!_capCfg[key];
@@ -356,14 +359,15 @@ function calcCR(p0, px, mode="current") {
   const priCost  = useStaffCosts ? getStaffCost(p.staff_name, ftSalary) : ftSalary;
   const coCost   = useStaffCosts ? getStaffCost(p.co_staff_name, ftSalary) : ftSalary;
   const ftStaff  = priCost * priPct + (p.co_staff_name ? coCost * coPct : 0);
-  const facility = facRateUsed * facHrs;
-  const capital  = capRateUsed * facHrs;
+  const offSite  = isOffSite(p);
+  const facility = offSite ? 0 : facRateUsed * facHrs;
+  const capital  = offSite ? 0 : capRateUsed * facHrs;
   const operating= direct + ao + ftStaff + facility;
   const total    = capitalInTotal ? operating + capital : operating;
   const totalWithCapital = operating + capital;
   return {
     direct, ao, ftStaff, facility, capital, operating, totalWithCapital, capitalInTotal,
-    facRateUsed, capRateUsed, outdoor, site: site?site.name:null, roomCalc,
+    facRateUsed, capRateUsed, outdoor, offSite, site: site?site.name:null, roomCalc,
     crPctOperating: operating > 0 ? revenue / operating : 0,
     crPctWithCapital: totalWithCapital > 0 ? revenue / totalWithCapital : 0,
     total, revenue,
@@ -1044,7 +1048,7 @@ function CostPanel({px,p,set,isManager=false}) {
             </div>
             <input type="number" min={0} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-300" value={p[px+"other2"]||""} onChange={e=>set(px+"other2")(parseFloat(e.target.value)||0)} placeholder="0"/>
           </div>
-          <Inp label="Hours the program runs"   type="number" value={p[px+"facility_hours"]} onChange={set(px+"facility_hours")} min={0} hint={"Total hours in the space.  Sets utilities indoors, the infrastructure charge and the land charge in parks"}/>
+          <Inp label="Hours the program runs"   type="number" value={p[px+"facility_hours"]} onChange={set(px+"facility_hours")} min={0} hint={isOffSite(p)?"Not on park district property, so these hours carry no utility or infrastructure cost":"Total hours in the space.  Sets utilities indoors, the infrastructure charge and the land charge in parks"}/>
           {p.area==="Clubhouse"&&(
             <div className="sm:col-span-2">
               <Inp label="Clubhouse Allocation Fees ($)" type="number"
@@ -1146,11 +1150,12 @@ function CostPanel({px,p,set,isManager=false}) {
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-sm">
           {[["Total Costs",dollar(c.direct)],["Admin Overhead (10%)",dollar(c.ao)],["Allocated FT Staff",dollar(c.ftStaff)],
             [c.outdoor&&c.facRateUsed!==FACILITY_COST_PER_HR?"Allocated Land":"Allocated Utilities",dollar(c.facility)],
-            ...(p.facility?[[c.capitalInTotal?"Infrastructure":"Infrastructure (not in total)",c.capRateUsed>0?dollar(c.capital):"—"]]:[]),
+            ...(p.facility&&!c.offSite?[[c.capitalInTotal?"Infrastructure":"Infrastructure (not in total)",c.capRateUsed>0?dollar(c.capital):"—"]]:[]),
             ["Total Program Cost",dollar(c.total)],["Fill Rate",pct(c.fillRate)]].map(([l,v])=>(
             <div key={l}><div className={`text-xs ${lc}`}>{l}</div><div className={`font-bold ${vc2}`}>{v}</div></div>
           ))}
-          {p.facility&&<div className="col-span-2 sm:col-span-3 text-xs" style={{color:"#8A7A6A"}}>{c.roomCalc?`${c.roomCalc.label} at ${c.site}: $${c.capRateUsed}/hr × ${p[px+"facility_hours"]||0} facility hours${c.capitalInTotal?", counted in total cost":", shown alongside until Formula Config counts it"}`:c.capRateUsed>0?`$${c.capRateUsed}/hr × ${p[px+"facility_hours"]||0} facility hours${c.capitalInTotal?"":", shown alongside"}`:p.room?`${c.site} has no hours open on the Capital tab yet, so no infrastructure rate applies`:`Pick a room on Program Info to apply this building's infrastructure rate`}{!(parseFloat(p[px+"facility_hours"])>0)?"  ·  No facility hours entered on this tab, so facility and infrastructure are $0":""}</div>}
+          {c.offSite&&<div className="col-span-2 sm:col-span-3 text-xs" style={{color:"#8A7A6A"}}>Not on park district property, so no utility or infrastructure cost is charged.</div>}
+          {p.facility&&!c.offSite&&<div className="col-span-2 sm:col-span-3 text-xs" style={{color:"#8A7A6A"}}>{c.roomCalc?`${c.roomCalc.label} at ${c.site}: $${c.capRateUsed}/hr × ${p[px+"facility_hours"]||0} facility hours${c.capitalInTotal?", counted in total cost":", shown alongside until Formula Config counts it"}`:c.capRateUsed>0?`$${c.capRateUsed}/hr × ${p[px+"facility_hours"]||0} facility hours${c.capitalInTotal?"":", shown alongside"}`:p.room?`${c.site} has no hours open on the Capital tab yet, so no infrastructure rate applies`:`Pick a room on Program Info to apply this building's infrastructure rate`}{!(parseFloat(p[px+"facility_hours"])>0)?"  ·  No facility hours entered on this tab, so facility and infrastructure are $0":""}</div>}
         </div>
         <div className="grid grid-cols-3 gap-3 pt-3" style={{borderTop:`1px solid ${rBd}`}}>
           <div><div className={`text-xs ${lc}`}>Cost Recovery</div><div className={`text-xl font-black ${c.crPct>=1?"text-green-600":"text-amber-500"}`}>{pct(c.crPct)}</div></div>
@@ -3698,8 +3703,9 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                       <option value="">Not set</option>
                       <optgroup label="Facilities">{n.facilities.map(f=><option key={f} value={f}>{f}</option>)}</optgroup>
                       <optgroup label="Parks (outdoor)">{n.parks.map(f=><option key={f} value={f}>{f}</option>)}</optgroup>
+                      <option value={OFF_SITE}>{OFF_SITE}</option>
                     </select>
-                    <div className="text-xs" style={{color:"#8A7A6A"}}>The building or park most of the hours happen in.  One per program.</div>
+                    <div className="text-xs" style={{color:isOffSite(p)?"#4A6B00":"#8A7A6A"}}>{isOffSite(p)?"No utility, land or infrastructure cost is charged, whatever hours are entered.":"The building or park most of the hours happen in.  One per program."}</div>
                     {capAssetFor(p.facility)?.kind==="facility"&&(()=>{const rooms=capRoomsFor(p.facility);const rr=capRoomRate(p.facility,p.room);return (
                       <div className="mt-1">
                         <select className="w-full px-3 py-2 text-sm focus:outline-none transition bg-white" style={{border:"1px solid rgba(92,70,43,0.15)",borderRadius:"2px"}} value={p.room||""} onChange={e=>setField("room")(e.target.value||null)}>
@@ -3962,8 +3968,9 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
               {p.facility&&(()=>{const cr=calcCR(p,hasActuals?"act_":"ant_");return (<>
                 <div className="rounded px-4 py-2.5 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#6B5744"}}>
                   <span className="font-bold" style={{color:"#5C462B"}}>Where it runs: {p.facility}{cr.roomCalc?` · ${cr.roomCalc.label}`:p.room?` · ${p.room==="WHOLE"?"whole building":p.room}`:""}</span>
-                  <span>{cr.outdoor&&cr.facRateUsed!==FACILITY_COST_PER_HR?"land":"utilities"} ${cr.facRateUsed}/hr: {dollar(Math.round(cr.facility))}</span>
-                  {cr.capRateUsed>0?<span>infrastructure ${cr.capRateUsed}/hr: <b>{dollar(Math.round(cr.capital))}</b>{cr.capitalInTotal?" (in total cost)":" (shown alongside, not in cost recovery yet)"}</span>:<span>infrastructure: {p.room?"no hours open on the Capital tab for this building yet":"pick a room on Program Info to apply a rate"}</span>}
+                  {cr.offSite&&<span>no utility or infrastructure cost</span>}
+                  {!cr.offSite&&<span>{cr.outdoor&&cr.facRateUsed!==FACILITY_COST_PER_HR?"land":"utilities"} ${cr.facRateUsed}/hr: {dollar(Math.round(cr.facility))}</span>}
+                  {cr.offSite?null:cr.capRateUsed>0?<span>infrastructure ${cr.capRateUsed}/hr: <b>{dollar(Math.round(cr.capital))}</b>{cr.capitalInTotal?" (in total cost)":" (shown alongside, not in cost recovery yet)"}</span>:<span>infrastructure: {p.room?"no hours open on the Capital tab for this building yet":"pick a room on Program Info to apply a rate"}</span>}
                 </div>
                 {!cr.capitalInTotal&&cr.capital>0&&(
                   <div className="rounded px-4 py-2.5 text-xs flex flex-wrap gap-x-4 gap-y-1 items-center" style={{background:"#FFF4DC",border:"1px solid rgba(138,94,0,0.25)",color:"#6B5744"}}>
@@ -4137,7 +4144,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                           {FEE_BASES.map(b=><option key={b} value={b}>{b}</option>)}
                         </select>
                       </div>
-                      {p.fee>0&&p.fee%(DISTRICT_CONFIG.feeStep||1)!==0&&<div className="text-xs" style={{color:"#8A5E00"}}>Resident fees end in 0 or 5 in the registration software; {dollar(toPricePoint(p.fee))} is the next price point.</div>}
+                      {p.fee>0&&p.fee%(DISTRICT_CONFIG.feeStep||1)!==0&&<div className="text-xs" style={{color:"#8A5E00"}}>In district fees end in 0 or 5 in the registration software; {dollar(toPricePoint(p.fee))} is the next price point.</div>}
                       {p.fee>0&&enrollment>0&&projCRID!=null&&(
                         <div className="text-xs text-slate-500">Projected CR at this fee: <span className="font-semibold text-slate-700">{pct(projCRID)}</span></div>
                       )}
@@ -4706,7 +4713,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
     const cfg=getFyConfig(reviewFyKey(fy));
     const direct=(parseFloat(cc.personnel)||0)+(parseFloat(cc.commodities)||0)+(parseFloat(cc.contractuals)||0)+(parseFloat(cc.other1)||0)+(parseFloat(cc.other2)||0);
     const overhead=direct*cfg.adminOverhead;
-    const facility=(parseFloat(cc.facility_hours)||0)*cfg.facilityRate;
+    const facility=isOffSite(matchedProgram)?0:(parseFloat(cc.facility_hours)||0)*cfg.facilityRate;
     const staff=parseFloat(cc.ft_staff)||0;
     return {direct,overhead,facility,staff,total:direct+overhead+facility+staff,cfg};
   };
@@ -5995,7 +6002,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
                       <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Hours the program runs</label>
                       <input type="number" min={0} value={costCalc.facility_hours} onChange={e=>updateCostCalc("facility_hours",e.target.value)}
                         className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" placeholder="0"/>
-                      <span className="text-xs text-slate-500">${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr allocated</span>
+                      <span className="text-xs text-slate-500">{isOffSite(matchedProgram)?"Not on park district property: no charge":`$${getFyConfig(reviewFyKey(form.fy)).facilityRate}/hr allocated`}</span>
                     </div>
                     {costCalc.ft_staff&&(
                       <div className="flex flex-col gap-1">
@@ -6880,8 +6887,11 @@ function toPricePoint(x){ const st=DISTRICT_CONFIG.feeStep||1; if(!(x>0)) return
 // Out of district fee from a resident fee: × ratio, capped premium; rentals × rental ratio, no cap
 function oodFeeFor(resFee, category){
   if(!(resFee>0)) return null;
-  if(category==="Rentals") return Math.round(resFee*DISTRICT_CONFIG.rentalOodRatio);
-  return Math.round(Math.min(resFee*DISTRICT_CONFIG.oodRatio, resFee+DISTRICT_CONFIG.oodMaxPremium));
+  // Lands on a price point (ends in 0 or 5), rounded up, and never past the capped premium
+  if(category==="Rentals") return toPricePoint(resFee*DISTRICT_CONFIG.rentalOodRatio);
+  const st=DISTRICT_CONFIG.feeStep||1, max=resFee+DISTRICT_CONFIG.oodMaxPremium;
+  const v=toPricePoint(Math.min(resFee*DISTRICT_CONFIG.oodRatio, max));
+  return v>max ? Math.floor(max/st+1e-9)*st : v;
 }
 // Enrollment needed to reach the target floor at a given fee, holding total cost where it is
 function breakEvenEnrollment(fee, target, cr){ if(!(fee>0)||!target||!(cr.total>0)) return null; return Math.ceil(target.lo*cr.total/fee); }
@@ -6972,7 +6982,7 @@ function feeRowFlags(p, cr, revPerPart, currentFee) {
   const pa = withUmbrellaActuals(p);
   if (!p.service_category) flags.push({warn:true, text:"No service category — no target to compare against"});
   if (!pa.act_program_type && !(parseFloat(pa.act_custom_workload)>0)) flags.push({warn:true, text:"No Program Type on Actuals — FT staff cost is $0, so CR is overstated"});
-  if (!(pa.act_facility_hours>0)) flags.push({warn:true, text:"No hours the program runs on Actuals, so utility and infrastructure cost is $0"});
+  if (!(pa.act_facility_hours>0)&&!isOffSite(p)) flags.push({warn:true, text:"No hours the program runs on Actuals, so utility and infrastructure cost is $0"});
   if (!(currentFee>0)) flags.push({warn:false, text:"No current fee entered — using revenue per participant as the fee"});
   if (p.is_umbrella) flags.push({warn:false, text:"Umbrella program — fee shown is blended across sessions"});
   if ((p.fee_basis||"per participant")==="per participant" && currentFee>0 && revPerPart!=null && Math.abs(revPerPart-currentFee)/currentFee > 0.15) flags.push({warn:true, text:"Revenue per participant differs from the entered fee by more than 15% — discounts, multiple price points, or a stale fee"});
@@ -7106,7 +7116,7 @@ function priorFY(fy){ const m=/^(\d{2})-(\d{2})$/.exec(fy||""); if(!m) return ""
 // "$25/$31" the way the district's Master Fee Report writes resident / out of district
 function feePair(r,nr){ const f=n=>n==null||n===""||isNaN(parseFloat(n))?null:"$"+(Math.round(parseFloat(n)*100)/100).toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:2}); const a=f(r), b=f(nr); if(!a&&!b) return ""; if(a&&b) return `${a}/${b}`; return a||b; }
 
-function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) {
+function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=false, staffName=""}) {
   const me = (staffName||"").trim();
   const canApprove = DISTRICT_CONFIG.feeApprovers.includes(me.toLowerCase());
   const [view,       setView]       = useState("report");   // report | summary
@@ -7115,6 +7125,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
   const [explainId,  setExplainId]  = useState(null);
   const [filterArea, setFilterArea] = useState("All");
   const [filterCat,  setFilterCat]  = useState("All");
+  const [filterStaff,setFilterStaff]= useState("All");
   const [filterFlag, setFilterFlag] = useState("All");   // All | needs-attention | clean | undecided | decided | raise
   const [groupBy,    setGroupBy]    = useState("area");  // area | category | none
   const [sortCol,    setSortCol]    = useState("name");
@@ -7236,10 +7247,14 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
     return {p, cr, hasActuals, revPerPart, crPct, target, currentFee, currentOOD, feeBase, suggestedFee, suggestedOOD, sugReason, sug, dollarChange, flags, warnCount, propCR, feeNext, feeNextOOD, decided, impact, nextCR, breakEven, capacity, fillRate, waitlist, marketFee, aboveMarket, feeBasis, proposedBy, proposedAt, approvedBy, approvedAt, approved, departure, needsReason, hist, lastChanged, contractual:!!p.fee_contractual, note:p.fee_note||""};
   }),[activeProgs, ov]);
 
+  const staffKey=n=>(n||"").trim().toLowerCase().replace(/\s+/g," ");
+  const staffOpts=useMemo(()=>{const m={};built.forEach(r=>[r.p.staff_name,r.p.co_staff_name].forEach(n=>{const k=staffKey(n);if(k&&!m[k])m[k]=(n||"").trim();}));return Object.keys(m).sort().map(k=>({key:k,name:m[k]}));},[built]);
+
   const rows = useMemo(()=>{
     let list = built;
     if (filterArea !== "All") list = list.filter(r=>r.p.area===filterArea);
     if (filterCat  !== "All") list = list.filter(r=>r.p.service_category===filterCat);
+    if (filterStaff!== "All") list = list.filter(r=>[r.p.staff_name,r.p.co_staff_name].some(n=>staffKey(n)===filterStaff));
     if (filterFlag==="needs-attention") list = list.filter(r=>r.warnCount>0);
     else if (filterFlag==="clean")      list = list.filter(r=>r.hasActuals&&r.warnCount===0);
     else if (filterFlag==="undecided")  list = list.filter(r=>!r.decided);
@@ -7265,7 +7280,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
     if (groupBy==="none") return sorted;
     const key=r=>groupBy==="area"?(r.p.area||"No area"):(r.p.service_category||"No category");
     return [...sorted].sort((a,b)=>key(a).localeCompare(key(b)));
-  },[built,filterArea,filterCat,filterFlag,sortCol,sortDir,groupBy]);
+  },[built,filterArea,filterCat,filterStaff,filterFlag,sortCol,sortDir,groupBy]);
   const groupKey=r=>groupBy==="area"?(r.p.area||"No area"):groupBy==="category"?(r.p.service_category||"No category"):"";
 
   function toggleSort(col){ if(sortCol===col) setSortDir(d=>d==="asc"?"desc":"asc"); else {setSortCol(col); setSortDir("asc");} }
@@ -7339,7 +7354,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
       else parts.push(`For next year the fee is ${fmt$(r.feeNext)}.`);
       if(r.note) parts.push(r.note.endsWith(".")?r.note:r.note+".");
     }
-    parts.push(`Resident fees are set first; out of district fees are ${DISTRICT_CONFIG.oodRatio*100-100}% higher${r.p.area==="Rentals"?"":` up to $${DISTRICT_CONFIG.oodMaxPremium} more`}.`);
+    parts.push(`In district fees are set first; out of district fees are ${DISTRICT_CONFIG.oodRatio*100-100}% higher${r.p.area==="Rentals"?"":` up to $${DISTRICT_CONFIG.oodMaxPremium} more`}, rounded up to end in 0 or 5.`);
     return parts.join("  ");
   }
   // One page for the board: totals, the largest changes, the method
@@ -7368,7 +7383,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
     const w=window.open("","_blank"); if(!w){ flash("Allow pop ups to print the summary"); return; } w.document.write(html); w.document.close(); setTimeout(()=>{ try{ w.print(); }catch(e){} },300);
   }
 
-  const thSt = (col) => ({ padding:"7px 8px", textAlign:"left", fontSize:"11px", fontWeight:700, letterSpacing:"0.06em", textTransform:"uppercase",
+  const stickTop = (top) => ({ position:"sticky", top, zIndex:3, ...(top>0?{boxShadow:"inset 0 -2px 0 rgba(92,70,43,0.18)"}:{}) });
+  const thSt = (col) => ({ padding:"7px 6px", textAlign:"left", fontSize:"11px", fontWeight:700, letterSpacing:"0.06em", textTransform:"uppercase",
     color: sortCol===col?"#00A9CE":"#5C462B", cursor:col?"pointer":"default", whiteSpace:"nowrap", userSelect:"none", background:"#F8F6F2", borderBottom:"2px solid rgba(92,70,43,0.12)" });
   function Arr({col}){ if(sortCol!==col) return <span style={{color:"#ccc",marginLeft:2}}>↕</span>; return <span style={{color:"#00A9CE",marginLeft:2}}>{sortDir==="asc"?"↑":"↓"}</span>; }
 
@@ -7466,10 +7482,11 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
         {[
           {label:"Area",       val:filterArea, set:setFilterArea,  opts:["All",...areas]},
           {label:"Category",   val:filterCat,  set:setFilterCat,   opts:["All",...cats]},
+          {label:"Staff",      val:filterStaff,set:setFilterStaff, opts:["All",...staffOpts.map(x=>x.key)], names:Object.fromEntries(staffOpts.map(x=>[x.key,x.name]))},
         ].map(f=>(
           <label key={f.label} className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>{f.label}:
             <select value={f.val} onChange={e=>f.set(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
-              {f.opts.map(o=><option key={o} value={o}>{o}</option>)}
+              {f.opts.map(o=><option key={o} value={o}>{(f.names&&f.names[o])||o}</option>)}
             </select>
           </label>
         ))}
@@ -7489,6 +7506,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
           </select>
         </label>
         {isManager&&<label className="text-xs flex items-center gap-1" style={{color:"#5C462B"}} title="Shows each program's cost recovery with the infrastructure charge added, under the regular figure.  One setting for everyone."><input type="checkbox" checked={showInfra} onChange={async e=>{const v=e.target.checked;setShowInfra(v);if(!(await setCapSwitch("fee_report_infra",v,staffName)))flash("Could not save the setting");}}/>Show cost recovery with infrastructure</label>}
+        {onAddProgram&&<button onClick={onAddProgram} title="Opens a new program form.  Once saved in this fiscal year it shows on this report." className="text-xs font-bold px-3 py-1 rounded" style={{background:"#fff",color:"#5C462B",border:"1px solid rgba(92,70,43,0.3)",cursor:"pointer"}}>+ Add a program</button>}
         <label className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>Group:
           <select value={groupBy} onChange={e=>setGroupBy(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
             <option value="area">By area (board layout)</option>
@@ -7496,8 +7514,8 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
             <option value="none">No grouping</option>
           </select>
         </label>
-        {(filterArea!=="All"||filterCat!=="All"||filterFlag!=="All")&&(
-          <button onClick={()=>{setFilterArea("All");setFilterCat("All");setFilterFlag("All");}} className="text-xs font-bold px-2 py-1 rounded" style={{background:"rgba(227,82,5,0.08)",color:"#E35205",border:"1px solid rgba(227,82,5,0.2)"}}>Clear</button>
+        {(filterArea!=="All"||filterCat!=="All"||filterStaff!=="All"||filterFlag!=="All")&&(
+          <button onClick={()=>{setFilterArea("All");setFilterCat("All");setFilterStaff("All");setFilterFlag("All");}} className="text-xs font-bold px-2 py-1 rounded" style={{background:"rgba(227,82,5,0.08)",color:"#E35205",border:"1px solid rgba(227,82,5,0.2)"}}>Clear</button>
         )}
         <div className="ml-auto flex items-center gap-2 flex-wrap">
           <span className="text-xs" style={{color:"#A09080"}}>{needsCheck} need a data check</span>
@@ -7555,7 +7573,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
         );
       })()}
       {view!=="summary"&&(
-      <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflowX:"auto",background:"#fff"}}>
+      <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflow:"auto",maxHeight:"calc(100vh - 110px)",background:"#fff"}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px",tableLayout:"fixed",minWidth:"860px"}}>
           <colgroup>
             <col style={{width:"22%"}}/>
@@ -7565,25 +7583,25 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
           </colgroup>
           <thead>
             <tr>
-              <th style={{...thSt(null),borderBottom:"none",paddingBottom:0}}/>
-              <th colSpan={4} style={{...thSt(null),borderBottom:"none",paddingBottom:2,color:"#8A7A6A",textAlign:"center"}}>This year · FY {currentFY}</th>
-              <th style={{...thSt(null),borderBottom:"none",paddingBottom:2,color:"#8A7A6A",textAlign:"center"}}>Recommendation</th>
-              <th colSpan={3} style={{...thSt(null),borderBottom:"none",paddingBottom:2,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Your decision · FY {nxt}</th>
+              <th style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26}}/>
+              <th colSpan={4} style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,color:"#8A7A6A",textAlign:"center"}}>This year · FY {currentFY}</th>
+              <th style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,color:"#8A7A6A",textAlign:"center"}}>Recommendation</th>
+              <th colSpan={3} style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Your decision · FY {nxt}</th>
             </tr>
             <tr>
-              <th style={{...thSt("name"),whiteSpace:"normal"}}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
-              <th style={{...thSt("currentFee"),whiteSpace:"normal"}}onClick={()=>toggleSort("currentFee")}>Resident fee<Arr col="currentFee"/></th>
-              <th style={{...thSt(null),whiteSpace:"normal"}}>Out of district</th>
-              <th style={{...thSt("revPerPart"),whiteSpace:"normal"}}onClick={()=>toggleSort("revPerPart")} title="Actual revenue divided by actual enrollment">Rev per person<Arr col="revPerPart"/></th>
-              <th style={{...thSt("cr"),whiteSpace:"normal"}}        onClick={()=>toggleSort("cr")}>Cost recovery{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / prop.</span>}<Arr col="cr"/></th>
-              <th style={{...thSt("suggested"),whiteSpace:"normal"}} onClick={()=>toggleSort("suggested")}>Suggested fee<Arr col="suggested"/></th>
-              <th style={{...thSt("next"),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("next")}>Resident fee<Arr col="next"/></th>
-              <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal"}}>Out of district</th>
-              <th style={{...thSt(null),background:"#EEF5E0",whiteSpace:"normal",textAlign:"center"}} title="Run by an outside contractor">Contr.</th>
+              <th style={{...thSt("name"),...stickTop(26),whiteSpace:"normal"}}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
+              <th style={{...thSt("currentFee"),...stickTop(26),whiteSpace:"normal"}}onClick={()=>toggleSort("currentFee")}>In district<Arr col="currentFee"/></th>
+              <th style={{...thSt(null),...stickTop(26),whiteSpace:"normal"}}>Out of district</th>
+              <th style={{...thSt("revPerPart"),...stickTop(26),whiteSpace:"normal"}}onClick={()=>toggleSort("revPerPart")} title="Actual revenue divided by actual enrollment">Rev per person<Arr col="revPerPart"/></th>
+              <th style={{...thSt("cr"),...stickTop(26),whiteSpace:"normal"}}        onClick={()=>toggleSort("cr")}>Cost recovery{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / prop.</span>}<Arr col="cr"/></th>
+              <th style={{...thSt("suggested"),...stickTop(26),whiteSpace:"normal"}} onClick={()=>toggleSort("suggested")}>Suggested fee<Arr col="suggested"/></th>
+              <th style={{...thSt("next"),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("next")}>In district<Arr col="next"/></th>
+              <th style={{...thSt(null),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal"}}>Out of district</th>
+              <th style={{...thSt(null),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal",textAlign:"center"}} title="Run by an outside contractor">Contr.</th>
             </tr>
           </thead>
           <tbody>
-            {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.</td></tr>}
+            {rows.length===0&&<tr><td colSpan={9} style={{padding:"24px",textAlign:"center",color:"#A09080"}}>No programs match.  Try clearing filters.{onAddProgram&&<>  If the program is not in the app yet, <button onClick={onAddProgram} style={{color:"#007A99",fontWeight:700,background:"none",border:"none",cursor:"pointer",padding:0}}>add it</button>.</>}</td></tr>}
             {rows.map((row,i)=>{
               const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
               const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"||sugReason==="phased"?"#E35205":sugReason==="volume"?"#8A5E00":sugReason==="beyond-cap"?"#B42318":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"||sugReason==="in-range-hold"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
@@ -7594,7 +7612,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
               const gk=groupKey(row); const showGroup=groupBy!=="none"&&(i===0||groupKey(rows[i-1])!==gk);
               const rowBg=isOpen?"#F2F9FB":i%2===0?"#ffffff":"#FBFAF7";
               const nextBg=isOpen?"#EAF4F7":decided?"#F1F7E4":"#F7FAEF";
-              const cell={padding:"10px 6px",verticalAlign:"middle",borderBottom:"none"};
+              const cell={padding:"10px 6px",verticalAlign:"top",borderBottom:"none"};
               const nextTd={...cell,background:nextBg};
               const crColor=!hasActuals?"#C8B8A8":(target?(crPct>=target.lo?"#4A6B00":"#E35205"):(crPct>=1?"#4A6B00":"#E35205"));
               return (
@@ -7617,7 +7635,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                     </div>
                   </td>
                   <td style={cell}>
-                    <FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's resident fee"/>
+                    <FeeInline value={currentFee>0?currentFee:null} placeholder="—" width={60} onSave={v=>savePatch(p.id,{fee:v||0})} title="This year's in district fee"/>
                     <select value={row.feeBasis} onChange={e=>savePatch(p.id,{fee_basis:e.target.value},true)} title="What one fee buys" style={{display:"block",fontSize:"10px",color:"#8A7A6A",marginTop:2,border:"none",background:"transparent",padding:0,cursor:"pointer",maxWidth:92}}>{FEE_BASES.map(b=><option key={b} value={b}>{b}</option>)}</select>
                     {row.hist.slice(0,2).map(h=><div key={h.fy} style={{fontSize:"10px",color:"#A09080",marginTop:1,whiteSpace:"nowrap"}} title={`FY ${h.fy}: fee and cost recovery`}>{h.fy}: {h.fee>0?fmt$(h.fee):"—"}{h.cr!=null?` · ${fmtPct(h.cr)}`:""}</div>)}
                     {row.lastChanged&&row.lastChanged!==currentFY&&<div style={{fontSize:"10px",color:"#8A5E00",marginTop:1}}>same since {row.lastChanged}</div>}
@@ -7644,7 +7662,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
                     {row.aboveMarket&&<div style={{fontSize:"11px",color:"#B42318",fontWeight:600,whiteSpace:"normal"}}>Above market: nearby districts charge about {fmt$(row.marketFee)}</div>}
                     {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
                   </td>
-                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} disabled={locked} onSave={v=>savePatch(p.id,(v!=null&&!(feeNextOOD>0))?{fee_next:v,fee_next_nonres:oodFeeFor(v,p.area)}:{fee_next:v})} title="Next year's resident fee.  Out of district fills in by the district rule when blank."/></td>
+                  <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} disabled={locked} onSave={v=>savePatch(p.id,(v!=null&&!(feeNextOOD>0))?{fee_next:v,fee_next_nonres:oodFeeFor(v,p.area)}:{fee_next:v})} title="Next year's in district fee.  Out of district fills in by the district rule when blank."/></td>
                   <td style={nextTd}><FeeInline value={feeNextOOD} placeholder="—" width={60} disabled={locked} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/></td>
                   <td style={{...nextTd,textAlign:"center"}}>
                     <input type="checkbox" checked={contractual} disabled={locked} onChange={e=>savePatch(p.id,{fee_contractual:e.target.checked})} title="Contractual program" style={{width:16,height:16,cursor:locked?"not-allowed":"pointer"}}/>
@@ -7714,7 +7732,7 @@ function FeeReportTab({programs, onOpenProgram, isManager=false, staffName=""}) 
       <div className="text-xs space-y-1" style={{color:"#A09080"}}>
         <div><b>Workflow.</b>  Anyone with manager access proposes a fee by typing it or using the suggestion; the row records who and when.  A fee more than {Math.round(DISTRICT_CONFIG.feeReasonThreshold*100)}% from the suggestion needs a board comment before it can be approved.  Approvers ({DISTRICT_CONFIG.feeApprovers.map(a=>a.replace(/\b\w/g,c=>c.toUpperCase())).join(", ")}) approve each row; changing an approved fee clears the approval.  "Mark adopted" after the board vote locks the year.  "Board summary" is the one page version, and "Explain" writes the plain language note for any program.</div>
         <div><b>How to use it.</b>  Work one area at a time.  For each program: check the ⚠ flags if any, look at CR% against the target band and the suggested fee, then type next year's fee (or click "use suggested" / "hold"), tick Contractual if an outside instructor runs it, and write the one line comment the board will read.  When every row in an area is decided, export the board layout CSV; it matches the Master Fee Report columns (program, this year's fee, next year's fee, contractual, comments) block by block.</div>
-        <div>Suggested fee rule: resident fees land on ${DISTRICT_CONFIG.feeStep} price points and out of district follows the district rule (× {DISTRICT_CONFIG.oodRatio}, at most ${DISTRICT_CONFIG.oodMaxPremium} more; rentals × {DISTRICT_CONFIG.rentalOodRatio}).  Below the target floor and under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full → a volume problem: one small step, fix enrollment first.  Below the target floor otherwise → the fee that reaches the floor, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee in one year.  When the floor is further away than that, the suggestion is this year's capped step and the row says how many years the path takes.  If the path is longer than {policyFY.feePhaseYears} years the program is marked Sunset review: pricing alone will not get it there, so it goes to the four test review (redesign, partner, reduce cost, or divest) rather than being priced out of reach.  Both numbers are set in Formula Config.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
+        <div>Suggested fee rule: in district fees land on ${DISTRICT_CONFIG.feeStep} price points and out of district follows the district rule (× {DISTRICT_CONFIG.oodRatio}, at most ${DISTRICT_CONFIG.oodMaxPremium} more; rentals × {DISTRICT_CONFIG.rentalOodRatio}), rounded up to end in 0 or 5.  Below the target floor and under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full → a volume problem: one small step, fix enrollment first.  Below the target floor otherwise → the fee that reaches the floor, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee in one year.  When the floor is further away than that, the suggestion is this year's capped step and the row says how many years the path takes.  If the path is longer than {policyFY.feePhaseYears} years the program is marked Sunset review: pricing alone will not get it there, so it goes to the four test review (redesign, partner, reduce cost, or divest) rather than being priced out of reach.  Both numbers are set in Formula Config.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
         <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is this year's revenue scaled by the fee change (next fee ÷ this year's fee, or ÷ rev/part when no fee is entered), minus this year's revenue; it assumes enrollment holds.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
         {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Guide & Resources → Formula Config → step 5).  It is a preview only; targets and suggested fees still use the current method until a manager adopts it.</div>}
       </div>
@@ -7747,7 +7765,7 @@ function growthRowsFor(programs, fy){
 // ─── Data Check ───────────────────────────────────────────────────────────────
 // One list of programs with a gap that understates cost or blocks a comparison.
 const DATA_CHECKS=[
-  {id:"hours",   label:"No hours the program runs",     why:"Utility and infrastructure cost is $0, so cost recovery reads too high.", test:(p,c)=>c.ran&&!(c.pa.act_facility_hours>0)},
+  {id:"hours",   label:"No hours the program runs",     why:"Utility and infrastructure cost is $0, so cost recovery reads too high.", test:(p,c)=>c.ran&&!isOffSite(p)&&!(c.pa.act_facility_hours>0)},
   {id:"type",    label:"No program type",               why:"FT staff cost is $0, so cost recovery reads too high.",                  test:(p,c)=>c.ran&&!c.pa.act_program_type&&!(parseFloat(c.pa.act_custom_workload)>0)},
   {id:"site",    label:"No building or park",           why:"No infrastructure or land charge, and it is missing from the Capital tab's program list.", test:(p)=>!p.facility},
   {id:"room",    label:"Building set, no room",         why:"The infrastructure charge uses the whole building's rate instead of the room's.", test:(p)=>!!p.facility&&!p.room&&capRoomsFor(p.facility).length>0},
@@ -8009,7 +8027,7 @@ function GrowthGoalsTab({programs, onOpenProgram}){
   );
 }
 
-function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigChanged=null,surveyOpen=false,secRequest=null,onEditProgram=null}) {
+function Reference({isManager,db,programs,staffName,onOpenProgram=null,onAddProgram=null,onConfigChanged=null,surveyOpen=false,secRequest=null,onEditProgram=null}) {
   const [sec,setSec] = useState((secRequest&&secRequest.sec)||"start");
   useEffect(()=>{if(secRequest&&secRequest.sec)setSec(secRequest.sec);},[secRequest]);
   const workload = [
@@ -8956,7 +8974,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onConfigC
         <ClubhouseAllocationTool db={db} programs={programs} staffName={staffName} onApplied={onConfigChanged}/>
       )}
       {sec==="feereport"&&(
-        <FeeReportTab programs={programs} onOpenProgram={onOpenProgram} staffName={staffName} isManager={isManager}/>
+        <FeeReportTab programs={programs} onOpenProgram={onOpenProgram} onAddProgram={onAddProgram} staffName={staffName} isManager={isManager}/>
       )}
       {sec==="datacheck"&&(
         <DataCheckTab programs={programs} onOpenProgram={onOpenProgram} isManager={isManager} staffName={staffName}/>
@@ -11467,6 +11485,7 @@ function AppInner() {
               surveyOpen={surveyOpen} secRequest={refSecRequest}
               onEditProgram={p=>{setEditingProgram(p);setTab("programs");}}
               onConfigChanged={()=>fetchAll()}
+              onAddProgram={()=>{setReviewTarget(null);setEditingProgram(null);setAddingProgram(true);setTab("programs");}}
               onOpenProgram={p=>{setReviewTarget(null);setEditingProgram(p);setAddingProgram(false);setTab("programs");}}/>}
             {reviewVisited&&(
               <div style={tab==="review"?undefined:{display:"none"}}>
@@ -11806,7 +11825,7 @@ function CapOverview(P){
       const sum=l=>l.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0)*P.soft;
       const cur=fund(curFY), nxt=fund(nextFY);
       const progs=capProgramsAt(P.programs,null,null);
-      const inBuildings=(P.programs||[]).filter(p=>p.facility&&!p.is_deleted&&!p.is_archived).length, total=(P.programs||[]).filter(p=>!p.is_deleted&&!p.is_archived).length;
+      const inBuildings=(P.programs||[]).filter(p=>p.facility&&!isOffSite(p)&&!p.is_deleted&&!p.is_archived).length, total=(P.programs||[]).filter(p=>!p.is_deleted&&!p.is_archived).length;
       return (
         <div className="rounded p-3 text-xs flex flex-wrap gap-x-6 gap-y-1 items-center" style={{...capCard,color:"#6B5744"}}>
           <span><b style={{color:"#3d2b1a"}}>Planned against the requirement.</b></span>
