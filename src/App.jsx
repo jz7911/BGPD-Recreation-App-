@@ -4713,6 +4713,31 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
   const [crManual,setCrManual]=useState(false); // true when user has typed CR% directly
   const [activeStep,setActiveStep]=useState(0);
   // Cost breakdown calculator for progress check-ins
+  // Where the program runs and what shape the site is in, from the Capital tab.
+  // Full version on the Space step, short version on Final Decision.  A manager can switch it off.
+  const siteBox=(short=false)=>{
+    if(!capSwitch("review_site_box",true)) return null;
+    const wrap={background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"};
+    const openBtn=matchedProgram&&onOpenProgram?<button type="button" onClick={()=>onOpenProgram(matchedProgram)} className="font-bold px-2.5 py-1 rounded shrink-0" style={{background:"#E6F6FB",color:"#007A99",border:"1px solid rgba(0,169,206,0.35)",cursor:"pointer"}}>Open program →</button>:null;
+    if(!matchedProgram) return short?null:<div className="rounded-lg px-4 py-3 text-xs" style={wrap}><b>Site condition.</b>  Pick the program from the list on the first step and the condition of its building or park shows here.</div>;
+    if(isOffSite(matchedProgram)) return short?null:<div className="rounded-lg px-4 py-3 text-xs" style={wrap}><b>Where it runs: not on park district property.</b>  There is no district site to report on.</div>;
+    if(!matchedProgram.facility) return <div className="rounded-lg px-4 py-3 text-xs flex items-center gap-3 flex-wrap" style={{...wrap,borderColor:"rgba(227,82,5,0.35)"}}><span className="flex-1"><b>Where it runs is not set for this program.</b>  Pick the building or park on Program Info and the site's condition and planned work show here.</span>{openBtn}</div>;
+    const ss=capSiteSummary(matchedProgram.facility);
+    if(!ss) return short?null:<div className="rounded-lg px-4 py-3 text-xs" style={wrap}><b>Where it runs: {matchedProgram.facility}.</b>  This site is not on the Capital tab, so there is no condition to show.</div>;
+    const band=capPciBand(ss.pci), n=ss.count, pl=x=>x===1?"":"s";
+    const room=matchedProgram.room&&matchedProgram.room!=="WHOLE"?` · ${matchedProgram.room}`:"";
+    const cond=ss.pci===null?null:<>Site condition: <b style={{color:band.c}}>{band.t}</b> ({Math.round(ss.pci*100)}% of the replacement value is past due or rated poor).</>;
+    if(n===0) return <div className="rounded-lg px-4 py-3 text-xs" style={wrap}><b>Where it runs: {matchedProgram.facility}{room}.</b>  No assets are recorded for this site on the Capital tab yet.</div>;
+    if(short) return <div className="rounded-lg px-4 py-3 text-xs" style={wrap}><b>Where it runs: {matchedProgram.facility}{room}.</b>  {cond}  {ss.backlogCount>0?`${ss.backlogCount} of ${n} asset${pl(n)} past due or rated poor.`:"Nothing is past due."}  Details are on the Space step.</div>;
+    return (
+      <div className="rounded-lg px-4 py-3 text-xs space-y-1" style={wrap}>
+        <div><b>Where it runs: {matchedProgram.facility}{room}.</b>  {cond}</div>
+        <div>{n} asset{pl(n)} on the Capital tab.  {ss.backlogCount>0?<><b>{ss.backlogCount}</b> {ss.backlogCount===1?"is":"are"} past due or rated poor{ss.top.length>0?<>, including {ss.top.map(t=>t.name).join(", ")}</>:""}.</>:"Nothing is past due or rated poor."}</div>
+        {ss.planned&&ss.planned.length>0?<div><b>Work planned or coming due here:</b> {ss.planned.map((w,i)=><span key={i}>{i>0?"; ":""}{w.name} <span style={{color:w.funded?"#4A6B00":"#8A5E00"}}>({w.when})</span></span>)}.</div>:<div>No work is planned or coming due here in the next five years.</div>}
+        <div style={{color:"#6B5744"}}>If enrollment is soft and the space is tired, fix the space before pricing or sunsetting the program.</div>
+      </div>
+    );
+  };
   const BLANK_CALC={personnel:"",commodities:"",contractuals:"",other1:"",other2:"",facility_hours:"",ft_staff:""};
   const [costCalc,setCostCalc]=useState(BLANK_CALC);
   // Overhead % and facility rate come from the FY config table (same as calcCR).
@@ -6169,6 +6194,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
         {activeStep===4&&(
           <>
             <div className="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">🏢 Space & Operational Efficiency</div>
+            {siteBox(false)}
             <div className="rounded-lg bg-blue-50 border border-blue-100 px-4 py-3 text-xs text-blue-700 mb-2">
               Leave any field blank if you don't have the data.
             </div>
@@ -6248,17 +6274,7 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
               </div>
             )}
 
-            {/* Where it runs: the building's condition from the Capital tab.  Sometimes the room is the problem, not the program. */}
-            {matchedProgram?.facility&&capSwitch("review_site_box",true)&&(()=>{
-              const ss=capSiteSummary(matchedProgram.facility); if(!ss) return null;
-              const band=capPciBand(ss.pci);
-              return (
-                <div className="rounded-lg px-4 py-3 text-xs" style={{background:"#F8F6F2",border:"1px solid rgba(92,70,43,0.15)",color:"#3d2b1a"}}>
-                  <b>Where it runs: {matchedProgram.facility}.</b>  {ss.count>0?<>{ss.count} assets on the Capital tab, condition index <b style={{color:band.c}}>{ss.pci===null?"—":`${Math.round(ss.pci*100)}% (${band.t})`}</b>, {ss.backlogCount} past due or rated poor{ss.top.length>0?<>: {ss.top.map(t=>t.name).join(", ")}</>:""}.  If enrollment is soft and the space is tired, fix the space before pricing or sunsetting the program.</>:<>No assets recorded for this site on the Capital tab yet.</>}
-                  {ss.planned&&ss.planned.length>0&&<div className="mt-1"><b>Work planned or coming due here:</b> {ss.planned.map((w,i)=><span key={i}>{i>0?"; ":""}{w.name} <span style={{color:w.funded?"#4A6B00":"#8A5E00"}}>({w.when})</span></span>)}.</div>}
-                </div>
-              );
-            })()}
+            {siteBox(true)}
 
             {/* Gap actions — 110% process.  Shown when the program is below its target or the decision is not Continue/Expand */}
             {(()=>{
