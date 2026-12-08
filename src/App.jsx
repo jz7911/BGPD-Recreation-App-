@@ -113,7 +113,7 @@ const DISTRICT_CONFIG = {
 // ─── Derived constants — inlined to avoid minifier reordering issues ─────────
 const FT_ANNUAL_SALARY     = 97700;
 const FACILITY_COST_PER_HR = 3;
-const MANAGER_NAMES        = ["admin","manager","joe zimmermann","erika strojinc","dan stanczak","brian o'malley","chris eckert","chuck burgess","diana clayson","amanda busch"];
+const MANAGER_NAMES        = ["admin","manager","joe zimmermann","erika strojinc","dan stanczak","brian o'malley","chris eckert","chuck burgess","diana clayson","laurie hoffman","tim beckmann","amanda busch"];
 
 
 // Service category cost recovery targets
