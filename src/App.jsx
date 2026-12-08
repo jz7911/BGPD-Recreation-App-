@@ -7162,6 +7162,7 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
   const [msg,        setMsg]        = useState("");
   const [confirmFill,setConfirmFill]= useState(false);
   const [showInfra,  setShowInfra]  = useState(capSwitch("fee_report_infra",true));
+  const [showHelp,   setShowHelp]   = useState(()=>{try{return localStorage.getItem("bgpd_fee_help")!=="0";}catch(e){return true;}});
   const flash=t=>{ setMsg(t); setTimeout(()=>setMsg(""),3500); };
 
   async function savePatch(id, patch, raw=false) {
@@ -7456,10 +7457,10 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
       <div className="rounded p-4 text-white" style={{background:"#5C462B"}}>
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
-            <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>Manager report · FY {currentFY} results → FY {nxt} fees</div>
+            <div className="text-xs font-bold uppercase tracking-widest mb-0.5" style={{color:"rgba(255,255,255,0.6)"}}>This year is FY {currentFY} · you are setting fees for FY {nxt}</div>
             <div className="text-xl font-black">Master Fee Report</div>
             <div className="text-xs mt-1 max-w-2xl" style={{color:"rgba(255,255,255,0.75)"}}>
-              This year's results and the formula's suggestion on the left; next year's decision on the right, saved as you type.  Click a program name for the math.
+              Each row is one program.  The left side shows what it charges and recovers this year, the middle shows the fee the district's rules suggest, and the green side is where you enter next year's fee.  Everything saves as you type.
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap shrink-0">
@@ -7490,13 +7491,37 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
         </div>
       )}
 
+      {view!=="summary"&&(
+        <div className="rounded p-3" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.15)"}}>
+          <div className="flex items-center gap-3">
+            <div className="text-xs font-bold uppercase tracking-widest" style={{color:"#5C462B"}}>How to use this page</div>
+            <button onClick={()=>{const v=!showHelp;setShowHelp(v);try{localStorage.setItem("bgpd_fee_help",v?"1":"0");}catch(e){}}} className="ml-auto text-xs font-bold" style={{color:"#007A99",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}}>{showHelp?"Hide the guide":"Show the steps and what the colors mean"}</button>
+          </div>
+          {showHelp&&(
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 mt-2">
+              {[
+                ["1","Check this year's fees","Type the In District and Out of District fee each program charges now.  The suggestion is built from these."],
+                ["2","Read the suggested fee","It compares this year's cost recovery to the program's target.  Click the program name to see the math and any missing data."],
+                ["3","Enter next year's fee","Click Use suggested or Hold at this year's fee, or type your own in the green columns.  Out of district fills in for you."],
+                ["4","Write the board comment","One line on why the fee changes or holds.  A fee far from the suggestion cannot be approved without it."],
+              ].map(([n,t,d])=>(
+                <div key={n} className="flex gap-2">
+                  <div className="shrink-0 flex items-center justify-center font-black text-xs" style={{width:22,height:22,borderRadius:"50%",background:"#5C462B",color:"#fff"}}>{n}</div>
+                  <div><div className="text-sm font-bold" style={{color:"#3d2b1a"}}>{t}</div><div className="text-xs" style={{color:"#6B5744"}}>{d}</div></div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {[
           {label:"Programs",        value:String(rows.length),                 color:"#00A9CE", sub:`${fmt$0(totalRevenue)} revenue this FY`},
-          {label:"Below floor",     value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:[volumeN>0?`${volumeN} volume problems`:null, sunsetN>0?`${sunsetN} sunset review`:null].filter(Boolean).join(" · ")||"need an increase"},
-          {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:needReasonN>0?`${needReasonN} need a reason`:"next FY fee entered"},
+          {label:"Below target",    value:String(belowFloor),                  color:belowFloor>0?"#E35205":"#4A6B00", sub:[volumeN>0?`${volumeN} volume problems`:null, sunsetN>0?`${sunsetN} sunset review`:null].filter(Boolean).join(" · ")||"cost recovery under the target"},
+          {label:"Decided",         value:`${decidedN} of ${rows.length}`,      color:decidedN===rows.length&&rows.length>0?"#4A6B00":"#5C462B", sub:needReasonN>0?`${needReasonN} need a board comment`:"next year's fee entered"},
           {label:"Approved",        value:`${approvedN} of ${decidedN}`,        color:decidedN>0&&approvedN===decidedN?"#4A6B00":"#5C462B", sub:locked?"adopted and locked":"of decided fees"},
-          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"if enrollment holds"},
+          {label:"Revenue impact",  value:(impactTotal>=0?"+":"")+fmt$0(impactTotal), color:impactTotal>=0?"#4A6B00":"#E35205", sub:"if enrollment stays the same"},
         ].map(s=>(
           <div key={s.label} className="rounded p-3" style={{background:"#fff",border:"1px solid rgba(92,70,43,0.12)"}}>
             <div className="text-xs uppercase font-bold tracking-wide" style={{color:"#8A7A6A"}}>{s.label}</div>
@@ -7522,16 +7547,16 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
         <label className="flex items-center gap-1 text-xs font-bold" style={{color:"#5C462B"}}>Show:
           <select value={filterFlag} onChange={e=>setFilterFlag(e.target.value)} className="ml-1 text-xs border rounded px-2 py-1" style={{borderColor:"rgba(92,70,43,0.25)",color:"#3d2b1a",background:"#fff"}}>
             <option value="All">All programs</option>
-            <option value="undecided">Still to decide</option>
-            <option value="decided">Decided</option>
-            <option value="raise">Needs an increase</option>
-            <option value="sunset">Sunset review (target out of reach)</option>
-            <option value="volume">Volume problem (under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full)</option>
-            <option value="needs-reason">Decided, reason required</option>
-            <option value="unapproved">Decided, awaiting approval</option>
+            <option value="undecided">No fee entered for next year</option>
+            <option value="decided">Next year's fee entered</option>
+            <option value="raise">Below target: needs an increase</option>
+            <option value="sunset">Sunset review (fee alone cannot reach the target)</option>
+            <option value="volume">Volume problem (below target and under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full)</option>
+            <option value="needs-reason">Needs a board comment</option>
+            <option value="unapproved">Waiting for approval</option>
             <option value="approved">Approved</option>
-            <option value="needs-attention">Needs data check ⚠</option>
-            <option value="clean">Complete data only</option>
+            <option value="needs-attention">Missing data ⚠</option>
+            <option value="clean">Complete data</option>
           </select>
         </label>
         {isManager&&<label className="text-xs flex items-center gap-1" style={{color:"#5C462B"}} title="Shows each program's cost recovery with the infrastructure charge added, under the regular figure.  One setting for everyone."><input type="checkbox" checked={showInfra} onChange={async e=>{const v=e.target.checked;setShowInfra(v);if(!(await setCapSwitch("fee_report_infra",v,staffName)))flash("Could not save the setting");}}/>Show cost recovery with infrastructure</label>}
@@ -7547,23 +7572,28 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
           <button onClick={()=>{setFilterArea("All");setFilterCat("All");setFilterStaff("All");setFilterFlag("All");}} className="text-xs font-bold px-2 py-1 rounded" style={{background:"rgba(227,82,5,0.08)",color:"#E35205",border:"1px solid rgba(227,82,5,0.2)"}}>Clear</button>
         )}
         <div className="ml-auto flex items-center gap-2 flex-wrap">
-          <span className="text-xs" style={{color:"#A09080"}}>{needsCheck} need a data check</span>
+          <span className="text-xs" style={{color:"#A09080"}}>{needsCheck} missing data (⚠)</span>
           {!locked&&<button onClick={fillAllUndecided} className="text-xs font-bold px-2.5 py-1 rounded" style={{background:confirmFill?"#E35205":"#fff",color:confirmFill?"#fff":"#007A99",border:"1px solid rgba(0,169,206,0.4)"}} title="Fills next FY fee with the suggested fee for every undecided row in this view that has clean data.  You can still change any of them.">
-            {confirmFill?"Click again to confirm":"Fill undecided with suggested"}
+            {confirmFill?"Click again to confirm":"Use suggested for all undecided"}
           </button>}
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-3 text-xs" style={{color:"#6B5744"}}>
-        <span><span style={{color:"#E35205",fontWeight:700}}>●</span> Raise to floor</span>
-        <span><span style={{color:"#007A99",fontWeight:700}}>●</span> 3% increase</span>
-        <span><span style={{color:"#4A6B00",fontWeight:700}}>●</span> Hold</span>
-        <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Volume problem</span>
-        <span><span style={{color:"#B42318",fontWeight:700}}>●</span> Sunset review</span>
-        <span><span style={{color:"#8A5E00",fontWeight:700}}>●</span> Subsidized</span>
-        <span><span style={{color:"#D0C8C0",fontWeight:700}}>●</span> No actuals</span>
-        <span className="ml-2" style={{color:"#A09080"}}>Cap {Math.round(policyFY.feeStepCap*100)}%/yr · phase in {policyFY.feePhaseYears} yrs · ${DISTRICT_CONFIG.feeStep} price points</span>
-      </div>
+      {showHelp&&view!=="summary"&&<div className="rounded p-3 text-xs" style={{background:"#FBFAF7",border:"1px solid rgba(92,70,43,0.10)",color:"#6B5744"}}>
+        <div className="font-bold uppercase tracking-widest mb-1" style={{color:"#5C462B",fontSize:"11px"}}>What the suggestion means</div>
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+          {[
+            ["#E35205","Raise to target","Cost recovery is below the target.  The suggested fee is what gets it there."],
+            ["#007A99","3% increase","Cost recovery is inside the target.  The fee goes up with costs."],
+            ["#4A6B00","Hold","Cost recovery is at or above the top of the target.  No increase."],
+            ["#8A5E00","Volume problem",`Below target and under ${Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full.  The fix is enrollment, so the fee takes a small step only.`],
+            ["#B42318","Sunset review",`Even with the largest yearly increase, the fee would take more than ${policyFY.feePhaseYears} years to reach the target.  Review the program instead of pricing it up.`],
+            ["#8A5E00","Subsidized","The district covers part of this category on purpose.  No increase."],
+            ["#D0C8C0","No data","No actual enrollment or cost is entered yet, so there is nothing to suggest."],
+          ].map(([c,t,d])=><div key={t}><span style={{color:c,fontWeight:700}}>●</span> <b style={{color:"#3d2b1a"}}>{t}.</b>  {d}</div>)}
+        </div>
+        <div className="mt-2" style={{color:"#8A7A6A"}}>Rules: a fee rises at most {Math.round(policyFY.feeStepCap*100)}% in one year, a program has {policyFY.feePhaseYears} years to reach its target, and fees end in 0 or 5.</div>
+      </div>}
 
       {view==="summary"&&(()=>{
         const d=summaryData(); const cfg=getFyConfig(currentFY);
@@ -7605,28 +7635,28 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
       <div className="rounded" style={{border:"1px solid rgba(92,70,43,0.12)",overflow:"auto",maxHeight:"calc(100vh - 110px)",background:"#fff"}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px",tableLayout:"fixed",minWidth:"860px"}}>
           <colgroup>
-            <col style={{width:"22%"}}/>
+            <col style={{width:"20%"}}/>
             <col style={{width:"9%"}}/><col style={{width:"9%"}}/><col style={{width:"10%"}}/><col style={{width:"10%"}}/>
             <col style={{width:"15%"}}/>
-            <col style={{width:"9%"}}/><col style={{width:"9%"}}/><col style={{width:"7%"}}/>
+            <col style={{width:"9%"}}/><col style={{width:"9%"}}/><col style={{width:"9%"}}/>
           </colgroup>
           <thead>
             <tr>
               <th style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26}}/>
               <th colSpan={4} style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,color:"#8A7A6A",textAlign:"center"}}>This year · FY {currentFY}</th>
-              <th style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,color:"#8A7A6A",textAlign:"center"}}>Recommendation</th>
-              <th colSpan={3} style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Your decision · FY {nxt}</th>
+              <th style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,color:"#8A7A6A",textAlign:"center"}}>Suggested</th>
+              <th colSpan={3} style={{...thSt(null),...stickTop(0),borderBottom:"none",paddingTop:0,paddingBottom:0,height:26,background:"#EEF5E0",color:"#4A6B00",textAlign:"center"}}>Next year · FY {nxt} · enter here</th>
             </tr>
             <tr>
               <th style={{...thSt("name"),...stickTop(26),whiteSpace:"normal"}}      onClick={()=>toggleSort("name")}>Program<Arr col="name"/></th>
               <th style={{...thSt("currentFee"),...stickTop(26),whiteSpace:"normal"}}onClick={()=>toggleSort("currentFee")}>In district<Arr col="currentFee"/></th>
               <th style={{...thSt(null),...stickTop(26),whiteSpace:"normal"}}>Out of district</th>
-              <th style={{...thSt("revPerPart"),...stickTop(26),whiteSpace:"normal"}}onClick={()=>toggleSort("revPerPart")} title="Actual revenue divided by actual enrollment">Rev per person<Arr col="revPerPart"/></th>
+              <th style={{...thSt("revPerPart"),...stickTop(26),whiteSpace:"normal"}}onClick={()=>toggleSort("revPerPart")} title="Actual revenue divided by actual enrollment.  For a single fee program it should match the fee.">Revenue per person<Arr col="revPerPart"/></th>
               <th style={{...thSt("cr"),...stickTop(26),whiteSpace:"normal"}}        onClick={()=>toggleSort("cr")}>Cost recovery{compareOn&&<span style={{fontWeight:400,color:"#8A5E00"}}> / prop.</span>}<Arr col="cr"/></th>
               <th style={{...thSt("suggested"),...stickTop(26),whiteSpace:"normal"}} onClick={()=>toggleSort("suggested")}>Suggested fee<Arr col="suggested"/></th>
               <th style={{...thSt("next"),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal"}} onClick={()=>toggleSort("next")}>In district<Arr col="next"/></th>
               <th style={{...thSt(null),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal"}}>Out of district</th>
-              <th style={{...thSt(null),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal",textAlign:"center"}} title="Run by an outside contractor">Contr.</th>
+              <th style={{...thSt(null),...stickTop(26),background:"#EEF5E0",whiteSpace:"normal",textAlign:"center"}} title="Tick if an outside contractor runs the program">Contract</th>
             </tr>
           </thead>
           <tbody>
@@ -7634,7 +7664,7 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
             {rows.map((row,i)=>{
               const {p,cr,hasActuals,revPerPart,crPct,target,currentFee,currentOOD,suggestedFee,sugReason,dollarChange,flags,warnCount,feeNext,feeNextOOD,decided,impact,nextCR,contractual,note}=row;
               const accentColor = sugReason==="no-data"?"#D0C8C0":sugReason==="below-floor"||sugReason==="phased"?"#E35205":sugReason==="volume"?"#8A5E00":sugReason==="beyond-cap"?"#B42318":sugReason==="in-range"?"#007A99":sugReason==="above-ceiling"||sugReason==="in-range-hold"?"#4A6B00":sugReason==="subsidy"?"#8A5E00":"#A09080";
-              const sugWord = sugReason==="below-floor"?"Raise to floor":sugReason==="phased"?`Year 1 of ${row.sug.yearsToTarget} toward $${row.sug.targetFee.toLocaleString()}`:sugReason==="volume"?`Volume problem: ${Math.round((row.fillRate||0)*100)}% full. Small step only; floor fee is $${row.sug.targetFee.toLocaleString()}. Fix enrollment first.`:sugReason==="beyond-cap"?`Capped step. Floor is $${row.sug.targetFee.toLocaleString()}, ${row.sug.yearsToTarget} years away. Sunset review.`:sugReason==="in-range"?"3% increase":sugReason==="in-range-hold"?"a $5 step would pass the ceiling":sugReason==="above-ceiling"?"already above the target band":sugReason==="subsidy"?"no increase by policy":"";
+              const sugWord = sugReason==="below-floor"?"Raise to target":sugReason==="phased"?`Step 1 of ${row.sug.yearsToTarget}.  The fee that reaches the target is $${row.sug.targetFee.toLocaleString()}.`:sugReason==="volume"?`Volume problem: ${Math.round((row.fillRate||0)*100)}% full.  Fill the program first.  Small increase only; the fee that reaches the target is $${row.sug.targetFee.toLocaleString()}.`:sugReason==="beyond-cap"?`Largest increase allowed this year.  Reaching the target takes $${row.sug.targetFee.toLocaleString()}, about ${row.sug.yearsToTarget} years.  Sunset review.`:sugReason==="in-range"?"3% increase":sugReason==="in-range-hold"?"a $5 increase would go over the target":sugReason==="above-ceiling"?"already above the target":sugReason==="subsidy"?"no increase by policy":"";
               const demandWord = row.sug&&row.sug.demand?`Waitlist ${row.waitlist} at ${Math.round((row.fillRate||0)*100)}% full: demand is there, consider a section too.`:"";
               const noDataCell = <span style={{color:"#C8B8A8",fontStyle:"italic",fontSize:"12px"}}>No data</span>;
               const isOpen = expanded===p.id;
@@ -7657,7 +7687,7 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
                     <div style={{display:"flex",alignItems:"flex-start",gap:6}}>
                       <span style={{color:"#00A9CE",fontSize:"10px",marginTop:4}}>{isOpen?"▼":"▶"}</span>
                       <div style={{minWidth:0}}>
-                        <div style={{fontSize:"14px",lineHeight:1.25}}>{p.name}{warnCount>0&&<span title={`${warnCount} data issue${warnCount>1?"s":""} — open the row`} style={{marginLeft:6,fontSize:"11px",fontWeight:700,color:"#8A5E00"}}>⚠{warnCount}</span>}</div>
+                        <div style={{fontSize:"14px",lineHeight:1.25}}>{p.name}{warnCount>0&&<span title={`${warnCount} piece${warnCount>1?"s":""} of data missing.  Click the program name to see what.`} style={{marginLeft:6,fontSize:"11px",fontWeight:700,color:"#8A5E00"}}>⚠{warnCount}</span>}</div>
                         <div style={{fontSize:"11px",fontWeight:400,color:"#A09080",marginTop:2}}>{[p.season,groupBy!=="area"?p.area:null].filter(Boolean).join(" · ")}</div>
                         {target&&<div style={{fontSize:"11px",fontWeight:600,color:"#8A7A6A",marginTop:2}}>Target {target.label}</div>}
                       </div>
@@ -7685,11 +7715,11 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
                       {warnCount>0&&suggestedFee!=null&&<span style={{fontSize:"10px",color:"#8A5E00",marginLeft:4,fontWeight:400,fontFamily:"inherit"}}>verify</span>}
                     </div>
                     {hasActuals&&sugWord&&<div style={{fontSize:"11px",color:accentColor,fontWeight:600,whiteSpace:"normal",lineHeight:1.3}}>{sugWord}</div>}
-                    {row.suggestedOOD!=null&&<div style={{fontSize:"11px",color:"#8A7A6A"}}>OOD {fmt$(row.suggestedOOD)}</div>}
-                    {!decided&&hasActuals&&target&&!target.expectSubsidy&&["volume","phased","beyond-cap","below-floor"].includes(sugReason)&&(()=>{const be=breakEvenEnrollment(currentFee>0?currentFee:revPerPart,target,cr);return be?<div style={{fontSize:"11px",color:"#8A7A6A",whiteSpace:"normal"}} title="Enrollment that reaches the floor at today's fee, holding cost where it is">Or {be} enrolled at today's fee{row.capacity>0?` (room for ${row.capacity})`:""}</div>:null;})()}
+                    {row.suggestedOOD!=null&&<div style={{fontSize:"11px",color:"#8A7A6A"}}>Out of district {fmt$(row.suggestedOOD)}</div>}
+                    {!decided&&hasActuals&&target&&!target.expectSubsidy&&["volume","phased","beyond-cap","below-floor"].includes(sugReason)&&(()=>{const be=breakEvenEnrollment(currentFee>0?currentFee:revPerPart,target,cr);return be?<div style={{fontSize:"11px",color:"#8A7A6A",whiteSpace:"normal"}} title="Enrollment that reaches the floor at today's fee, holding cost where it is">Or reach the target with {be} enrolled at today's fee{row.capacity>0?` (room for ${row.capacity})`:""}</div>:null;})()}
                     {demandWord&&<div style={{fontSize:"11px",color:"#007A99",whiteSpace:"normal",lineHeight:1.3}}>{demandWord}</div>}
                     {row.aboveMarket&&<div style={{fontSize:"11px",color:"#B42318",fontWeight:600,whiteSpace:"normal"}}>Above market: nearby districts charge about {fmt$(row.marketFee)}</div>}
-                    {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs rev per person":" vs this year"}</div>}
+                    {dollarChange!=null&&<div style={{fontSize:"11px",color:dollarChange>0?"#E35205":dollarChange<0?"#4A6B00":"#A09080"}}>{(dollarChange>=0?"+":"")+fmt$(dollarChange)}{!(currentFee>0)?" vs revenue per person":" vs this year"}</div>}
                   </td>
                   <td style={nextTd}><FeeInline value={feeNext} placeholder="—" width={60} disabled={locked} onSave={v=>savePatch(p.id,(v!=null&&!(feeNextOOD>0))?{fee_next:v,fee_next_nonres:oodFeeFor(v,p.area)}:{fee_next:v})} title="Next year's in district fee.  Out of district fills in by the district rule when blank."/></td>
                   <td style={nextTd}><FeeInline value={feeNextOOD} placeholder="—" width={60} disabled={locked} onSave={v=>savePatch(p.id,{fee_next_nonres:v})} title="Next year's out of district fee"/></td>
@@ -7700,30 +7730,30 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
                 <tr style={{background:rowBg,borderBottom:isOpen?"none":"1px solid rgba(92,70,43,0.10)"}}>
                   <td colSpan={5} style={{padding:"0 8px 10px 8px",verticalAlign:"middle"}}>
                     <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                      {(()=>{const st=!decided?["To decide","#F3EFE8","#8A7A6A"]:row.needsReason?["Reason required","#FDECEA","#B42318"]:row.approved?["Approved","#EEF5E0","#4A6B00"]:["Proposed","#FFF4DC","#8A5E00"];return <span style={{fontSize:"11px",fontWeight:800,letterSpacing:"0.04em",textTransform:"uppercase",padding:"3px 8px",borderRadius:"999px",background:st[1],color:st[2]}}>{st[0]}</span>;})()}
+                      {(()=>{const st=!decided?["To decide","#F3EFE8","#8A7A6A"]:row.needsReason?["Comment needed","#FDECEA","#B42318"]:row.approved?["Approved","#EEF5E0","#4A6B00"]:["Proposed","#FFF4DC","#8A5E00"];return <span style={{fontSize:"11px",fontWeight:800,letterSpacing:"0.04em",textTransform:"uppercase",padding:"3px 8px",borderRadius:"999px",background:st[1],color:st[2]}}>{st[0]}</span>;})()}
                       {!locked&&suggestedFee!=null&&!decided&&<button onClick={()=>useSuggested(row)} style={{fontSize:"12px",fontWeight:700,color:"#fff",background:"#00A9CE",border:"none",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Use suggested {fmt$(suggestedFee)}</button>}
                       {!locked&&!decided&&(currentFee>0||revPerPart!=null)&&<button onClick={()=>holdCurrent(row)} style={{fontSize:"12px",fontWeight:700,color:"#4A6B00",background:"#fff",border:"1px solid rgba(74,107,0,0.4)",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Hold at this year's fee</button>}
                       {decided&&!row.approved&&row.proposedBy&&<span style={{fontSize:"11px",color:"#8A7A6A"}}>by {row.proposedBy}{row.proposedAt?` · ${new Date(row.proposedAt).toLocaleDateString()}`:""}</span>}
                       {row.approved&&<span style={{fontSize:"11px",color:"#8A7A6A"}}>by {row.approvedBy}{row.approvedAt?` · ${new Date(row.approvedAt).toLocaleDateString()}`:""}</span>}
-                      {row.needsReason&&<span style={{fontSize:"11px",color:"#B42318"}} title={`This fee is ${Math.round(row.departure*100)}% away from the suggestion.`}>{Math.round(row.departure*100)}% from the suggestion: write the reason in the board comment</span>}
+                      {row.needsReason&&<span style={{fontSize:"11px",color:"#B42318"}} title={`This fee is ${Math.round(row.departure*100)}% away from the suggestion.`}>This fee is {Math.round(row.departure*100)}% away from the suggestion.  Write why in the board comment.</span>}
                       {canApprove&&!locked&&decided&&!row.approved&&!row.needsReason&&<button onClick={()=>approveRow(row,true)} style={{fontSize:"12px",fontWeight:700,color:"#fff",background:"#4A6B00",border:"none",borderRadius:"3px",padding:"4px 10px",cursor:"pointer"}}>Approve</button>}
                       {canApprove&&!locked&&row.approved&&<button onClick={()=>approveRow(row,false)} style={{fontSize:"11px",color:"#8A7A6A",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}}>undo</button>}
-                      <button onClick={()=>setExplainId(explainId===p.id?null:p.id)} style={{fontSize:"11px",color:"#007A99",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}} title="Two or three plain sentences a staff member can use with a participant or in the brochure">Explain</button>
+                      <button onClick={()=>setExplainId(explainId===p.id?null:p.id)} style={{fontSize:"11px",color:"#007A99",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}} title="Two or three plain sentences you can use with a participant or in the brochure">Explain this fee</button>
                       {saving===p.id&&<span style={{fontSize:"11px",color:"#A09080"}}>saving…</span>}
                       <span style={{marginLeft:"auto",display:"inline-flex",alignItems:"center",gap:6,fontSize:"11px",color:"#8A7A6A"}} title="What nearby districts charge for a comparable program, and where that came from">
-                        Market
+                        Nearby districts charge
                         <FeeInline value={row.marketFee>0?row.marketFee:null} placeholder="—" width={56} onSave={v=>savePatch(p.id,{market_fee:v})} title="Comparable fee at nearby districts"/>
-                        <FeeInline value={p.market_note||""} text placeholder="who / when" width={110} onSave={v=>savePatch(p.id,{market_note:v})}/>
+                        <FeeInline value={p.market_note||""} text placeholder="which district, when" width={130} onSave={v=>savePatch(p.id,{market_note:v})}/>
                       </span>
                     </div>
                   </td>
                   <td colSpan={3} style={{padding:"0 8px 10px 8px",background:nextBg,verticalAlign:"middle"}}>
-                    <FeeInline value={note} text placeholder={row.needsReason?"Reason required: why this fee differs from the suggestion":"Board comment: why the fee changes or holds"} width="100%" disabled={locked} danger={row.needsReason} onSave={v=>savePatch(p.id,{fee_note:v})}/>
+                    <FeeInline value={note} text placeholder={row.needsReason?"Comment needed: why this fee differs from the suggestion":"Board comment: why the fee changes or holds"} width="100%" disabled={locked} danger={row.needsReason} onSave={v=>savePatch(p.id,{fee_note:v})}/>
                     {decided&&(
                       <div style={{fontSize:"11px",marginTop:4,display:"flex",gap:10,flexWrap:"wrap"}}>
                         <span style={{color:"#8A7A6A"}}>Revenue impact <b style={{fontFamily:"monospace",color:impact==null?"#A09080":impact>0?"#4A6B00":impact<0?"#E35205":"#A09080"}}>{impact!=null?(impact>=0?"+":"")+fmt$0(impact):"—"}</b></span>
-                        {nextCR!=null&&<span style={{color:"#8A7A6A"}} title="Cost recovery next year if enrollment holds and cost grows 3%">Next year CR <b style={{fontFamily:"monospace"}}>{fmtPct(nextCR)}</b></span>}
-                        {row.breakEven!=null&&target&&!target.expectSubsidy&&<span style={{color:row.capacity>0&&row.breakEven>row.capacity?"#B42318":"#8A7A6A"}} title="Enrollment needed to reach the target floor at this fee, holding cost where it is">Floor needs <b style={{fontFamily:"monospace"}}>{row.breakEven}</b>{row.capacity>0?` of ${row.capacity} capacity`:" enrolled"}{row.capacity>0&&row.breakEven>row.capacity?" (more than the room holds)":""}</span>}
+                        {nextCR!=null&&<span style={{color:"#8A7A6A"}} title="Cost recovery next year if enrollment stays the same and cost grows 3%">Next year's cost recovery <b style={{fontFamily:"monospace"}}>{fmtPct(nextCR)}</b></span>}
+                        {row.breakEven!=null&&target&&!target.expectSubsidy&&<span style={{color:row.capacity>0&&row.breakEven>row.capacity?"#B42318":"#8A7A6A"}} title="Enrollment needed to reach the target at this fee, if cost stays the same">Target needs <b style={{fontFamily:"monospace"}}>{row.breakEven}</b>{row.capacity>0?` enrolled of ${row.capacity} capacity`:" enrolled"}{row.capacity>0&&row.breakEven>row.capacity?" (more than the program holds)":""}</span>}
                       </div>
                     )}
                   </td>
@@ -7744,7 +7774,7 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
                       <FeeMathPanel p={{...p}} cr={cr} target={target} currentFee={currentFee} revPerPart={revPerPart} suggestedFee={suggestedFee} sugReason={sugReason} flags={flags} sug={row.sug}/>
                       {onOpenProgram&&(
                         <div className="px-4 pb-3" style={{background:"#FBFAF7"}}>
-                          <button onClick={()=>onOpenProgram(p)} className="text-xs font-bold" style={{color:"#00A9CE",background:"none",border:"none",padding:0,cursor:"pointer"}}>Open program → fix the data or see the 3 year fee path on the Pricing tab</button>
+                          <button onClick={()=>onOpenProgram(p)} className="text-xs font-bold" style={{color:"#00A9CE",background:"none",border:"none",padding:0,cursor:"pointer"}}>{isManager?"Open program → fix the data or see the 3 year fee path on the Pricing tab":"Open program → fix missing data"}</button>
                         </div>
                       )}
                     </td>
@@ -7759,10 +7789,10 @@ function FeeReportTab({programs, onOpenProgram, onAddProgram=null, isManager=fal
       )}
 
       <div className="text-xs space-y-1" style={{color:"#A09080"}}>
-        <div><b>Workflow.</b>  Anyone with manager access proposes a fee by typing it or using the suggestion; the row records who and when.  A fee more than {Math.round(DISTRICT_CONFIG.feeReasonThreshold*100)}% from the suggestion needs a board comment before it can be approved.  Approvers ({DISTRICT_CONFIG.feeApprovers.map(a=>a.replace(/\b\w/g,c=>c.toUpperCase())).join(", ")}) approve each row; changing an approved fee clears the approval.  "Mark adopted" after the board vote locks the year.  "Board summary" is the one page version, and "Explain" writes the plain language note for any program.</div>
-        <div><b>How to use it.</b>  Work one area at a time.  For each program: check the ⚠ flags if any, look at CR% against the target band and the suggested fee, then type next year's fee (or click "use suggested" / "hold"), tick Contractual if an outside instructor runs it, and write the one line comment the board will read.  When every row in an area is decided, export the board layout CSV; it matches the Master Fee Report columns (program, this year's fee, next year's fee, contractual, comments) block by block.</div>
-        <div>Suggested fee rule: in district fees land on ${DISTRICT_CONFIG.feeStep} price points and out of district follows the district rule (× {DISTRICT_CONFIG.oodRatio}, at most ${DISTRICT_CONFIG.oodMaxPremium} more; rentals × {DISTRICT_CONFIG.rentalOodRatio}), rounded up to end in 0 or 5.  Below the target floor and under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full → a volume problem: one small step, fix enrollment first.  Below the target floor otherwise → the fee that reaches the floor, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee in one year.  When the floor is further away than that, the suggestion is this year's capped step and the row says how many years the path takes.  If the path is longer than {policyFY.feePhaseYears} years the program is marked Sunset review: pricing alone will not get it there, so it goes to the four test review (redesign, partner, reduce cost, or divest) rather than being priced out of reach.  Both numbers are set in Formula Config.  Inside the band → 3% inflation increase, capped at the ceiling.  Above the ceiling → hold.  Subsidized categories (Open Access, Community Events) never get an increase.  When a fee is entered, the suggestion scales that fee by the gap between today's cost recovery and the target (fee × target ÷ CR), so a per class, per week or per season fee is handled the same way; with no fee entered it uses revenue per participant.  "→ CR" next to a decided fee is next year's cost recovery if enrollment holds and cost grows 3%.</div>
-        <div>Rev/part is actual revenue divided by actual enrollment.  For a flat fee program it should match the fee; a gap means discounts, several price points, or a stale fee.  Impact is this year's revenue scaled by the fee change (next fee ÷ this year's fee, or ÷ rev/part when no fee is entered), minus this year's revenue; it assumes enrollment holds.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
+        <div><b>Who does what.</b>  Staff and managers enter next year's fee; the row records who and when and shows as Proposed.  A fee more than {Math.round(DISTRICT_CONFIG.feeReasonThreshold*100)}% away from the suggestion needs a board comment before it can be approved.  {DISTRICT_CONFIG.feeApprovers.map(a=>a.replace(/\b\w/g,c=>c.toUpperCase())).join(" or ")} approves each row, and changing an approved fee clears the approval.  After the board votes, "Mark adopted" locks the year.</div>
+        <div><b>Exports.</b>  "Board summary" is the one page version.  The board layout CSV matches the Master Fee Report the board sees: program, this year's fee, next year's fee, contractual, comments.</div>
+        <div><b>How the suggested fee is worked out.</b>  Every program has a cost recovery target range based on its service category.  Below the range, the suggestion is the fee that reaches the bottom of the range, but never more than {Math.round(policyFY.feeStepCap*100)}% above this year's fee.  If that is not enough, the row shows how many yearly steps it takes; more than {policyFY.feePhaseYears} years marks the program for Sunset review (redesign, partner, reduce cost, or divest).  Below the range and under {Math.round(DISTRICT_CONFIG.lowFillRate*100)}% full is a volume problem: a small increase only, because enrollment is the fix.  Inside the range, the fee rises 3% with costs.  Above the range, it holds.  Subsidized categories (Open Access, Community Events) never get an increase.  In district fees end in 0 or 5.  Out of district is in district × {DISTRICT_CONFIG.oodRatio}, at most ${DISTRICT_CONFIG.oodMaxPremium} more (rentals × {DISTRICT_CONFIG.rentalOodRatio}), rounded up to end in 0 or 5.  With no fee entered, the suggestion starts from revenue per person.  The {Math.round(policyFY.feeStepCap*100)}% and {policyFY.feePhaseYears} years are set in Formula Config.</div>
+        <div><b>Other numbers.</b>  Revenue per person is actual revenue divided by actual enrollment.  For a single fee program it should match the fee; a gap means discounts, several price points, or an out of date fee.  Revenue impact is how much more or less the program brings in next year at the new fee if enrollment stays the same.  Umbrella programs with no actuals of their own use the totals from their individual classes.</div>
         {compareOn&&<div style={{color:"#8A5E00"}}>The smaller amber figure under CR% is the proposed method (Guide & Resources → Formula Config → step 5).  It is a preview only; targets and suggested fees still use the current method until a manager adopts it.</div>}
       </div>
     </div>
