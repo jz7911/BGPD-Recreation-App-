@@ -12736,14 +12736,17 @@ function CapPerAcre(P){
   const c0=_fyConfig[fy]||{};
   const [cost,setCost]=useState(c0.land_maint_cost??"");
   const [acres,setAcres]=useState(c0.maintained_acres??"");
-  const [fte,setFte]=useState(c0.parks_fte??"");
+  // Staff time is entered as total hours worked; it is stored as full time positions (hours ÷ 2,080)
+  const FT_HOURS=2080, toHrs=v=>v===null||v===undefined||v===""?"":String(Math.round(parseFloat(v)*FT_HOURS));
+  const [hrs,setHrs]=useState(toHrs(c0.parks_fte));
+  const fte=parseFloat(hrs)>0?parseFloat(hrs)/FT_HOURS:null;
   const [notes,setNotes]=useState(c0.land_maint_notes||"");
-  useEffect(()=>{const c=_fyConfig[fy]||{};setCost(c.land_maint_cost??"");setAcres(c.maintained_acres??"");setFte(c.parks_fte??"");setNotes(c.land_maint_notes||"");},[fy]);
+  useEffect(()=>{const c=_fyConfig[fy]||{};setCost(c.land_maint_cost??"");setAcres(c.maintained_acres??"");setHrs(toHrs(c.parks_fte));setNotes(c.land_maint_notes||"");},[fy]);
   const effAcres=parseFloat(acres)||totalAcres;
   const rate=parseFloat(cost)>0&&effAcres>0?parseFloat(cost)/effAcres:null;
   const [sort,setSort]=useState({key:"cost",dir:-1});
   async function save(){
-    const patch={fiscal_year:fy,land_maint_cost:parseFloat(cost)||null,maintained_acres:parseFloat(acres)||null,parks_fte:parseFloat(fte)||null,land_maint_notes:notes||null};
+    const patch={fiscal_year:fy,land_maint_cost:parseFloat(cost)||null,maintained_acres:parseFloat(acres)||null,parks_fte:fte,land_maint_notes:notes||null};
     const {error}=await db.from("fy_config").upsert(patch,{onConflict:"fiscal_year"});
     if(error){flash("Could not save: "+error.message);return;}
     _fyConfig[fy]={...(_fyConfig[fy]||{fiscal_year:fy}),...patch}; flash("Saved");
@@ -12761,15 +12764,16 @@ function CapPerAcre(P){
         <label className="text-xs font-bold" style={{color:"#5C462B"}}>Fiscal year<select value={fy} onChange={e=>setFy(e.target.value)} className="text-xs rounded px-2 py-1.5 w-full font-normal" style={capInput}>{fyList.map(f=><option key={f} value={f}>FY {f}</option>)}</select></label>
         <label className="text-xs font-bold" style={{color:"#5C462B"}}>Land maintenance cost ($/yr)<input type="number" value={cost} onChange={e=>setCost(e.target.value)} placeholder="from Parks" className="text-xs rounded px-2 py-1.5 w-full font-normal" style={capInput}/></label>
         <label className="text-xs font-bold" style={{color:"#5C462B"}}>Acres maintained<input type="number" value={acres} onChange={e=>setAcres(e.target.value)} placeholder={capNum(totalAcres)} className="text-xs rounded px-2 py-1.5 w-full font-normal" style={capInput}/></label>
-        <label className="text-xs font-bold" style={{color:"#5C462B"}}>Parks maintenance staff, in full time equivalents (FTE)<input type="number" step="0.5" value={fte} onChange={e=>setFte(e.target.value)} placeholder="e.g. 12" className="text-xs rounded px-2 py-1.5 w-full font-normal" style={capInput}/></label>
+        <label className="text-xs font-bold" style={{color:"#5C462B"}}>Total hours staff worked on parkland this year<input type="number" step="1" value={hrs} onChange={e=>setHrs(e.target.value)} placeholder="e.g. 24,960" className="text-xs rounded px-2 py-1.5 w-full font-normal" style={capInput}/></label>
         <button onClick={save} className="text-xs font-bold px-3 py-2 rounded" style={capBtn(true)}>Save for FY {fy}</button>
       </div>
+      <div className="text-xs mt-2" style={{color:"#6B5744"}}><b>Total hours</b> is every hour staff actually worked maintaining parkland in the year, added together: full time, part time and seasonal.  Use hours worked from payroll, not scheduled hours and not a count of people.  Leave out time spent on buildings.{fte?`  ${Number(hrs).toLocaleString()} hours ÷ 2,080 = ${fte.toFixed(1)} full time positions.`:""}</div>
       <input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="What the cost includes (so next year's number is built the same way)" className="text-xs rounded px-2 py-1.5 w-full mt-2" style={capInput}/>
     </div>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       <CapTile label="Maintenance cost per acre" value={rate?capMoney(rate):"—"} sub={rate?"per year":"enter the land cost above"} color="#00A9CE"/>
       <CapTile label="Acres maintained" value={capNum(effAcres)} sub={`${parks.length} parks`}/>
-      <CapTile label="Acres per full time equivalent" value={parseFloat(fte)>0?capNum(effAcres/parseFloat(fte)):"—"} sub="One FTE is one full time position.  Missoula tracked 1 per 175 acres."/>
+      <CapTile label="Acres per full time position" value={fte?capNum(effAcres/fte):"—"} sub={fte?`${Number(hrs).toLocaleString()} hours worked ÷ 2,080 = ${fte.toFixed(1)} positions.  Missoula tracked 1 per 175 acres.`:"Enter the total hours worked above.  Missoula tracked 1 per 175 acres."}/>
       <CapTile label="NRPA median" value="$9,470" sub="operating $ per acre, all agencies; $11,004 for 20k to 50k residents.  Includes buildings, so your land only number should be lower." color="#5C462B"/>
     </div>
     {rate&&<div className="rounded p-3 flex gap-4 flex-wrap text-xs" style={capCard}>{Object.entries(byClass).sort((a,b)=>b[1].c-a[1].c).map(([k,v])=><div key={k}><b style={{color:"#3d2b1a"}}>{k}</b>: {v.n} parks · {capNum(v.ac)} ac · {capMoneyK(v.c)}/yr</div>)}</div>}
@@ -12831,7 +12835,7 @@ function CapReview(P){
     ["placer","Reload Placer visits and population for every park (Import tab, Parks and facilities)"],
     ["ada","Reload open ADA counts from the transition plan (Import tab)"],
     ["history","Enter the year's completed capital projects in Capital History (or the Import tab), marking new construction"],
-    ["acre","Enter the land maintenance cost and parks maintenance staff (full time equivalents) for the year on Cost per Acre"],
+    ["acre","Enter the land maintenance cost and the total hours staff worked on parkland for the year on Cost per Acre"],
     ["fleet","Update mileage, repairs and downtime on every vehicle"],
     ["weights","Review the park and facility framework weights with the parks director"],
     ["programs","Check every program has a building or park set as where it runs (program form)"],
