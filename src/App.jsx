@@ -3507,7 +3507,7 @@ function SubProgramTracker({programs,onChange,umbrellaRevenue,umbrellaCost}){
 }
 
 
-function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndStay,onDelete,onArchive,onDuplicate,onCancel,onOpenReviews,onBackToReview=null,saving}) {
+function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndStay,onDelete,onArchive,onDuplicate,onCancel,onOpenReviews,onBackToReview=null,backLabel="← Back to review",saving}) {
   const [p,setP]             = useState(()=> initial ? {...cleanForDB(initial), decision_log: initial.decision_log||[], other1_label: initial.other1_label||"Other Direct Costs", other2_label: initial.other2_label||"Other Direct Costs 2"} : newProgram(staffName));
   const set                  = k => v => setP(prev=>({...prev,[k]:v}));
   const [sec,setSec]         = useState("info");
@@ -3674,13 +3674,13 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
               <button type="button" onClick={onBackToReview}
                 className="ml-auto text-xs font-bold px-2.5 py-1 rounded shrink-0"
                 style={{background:"#007A99",color:"#fff",border:"1px solid #007A99"}}
-                title="Go back to the review you were on, exactly where you left it">← Back to review</button>
+                title="Go back to where you were, exactly as you left it">{backLabel}</button>
             )}
-            {onOpenReviews&&(
+            {onOpenReviews&&!(onBackToReview&&backLabel==="← Back to review")&&(
               <button type="button" onClick={()=>onOpenReviews(p)}
                 className={(onBackToReview?"":"ml-auto ")+"text-xs font-bold px-2.5 py-1 rounded shrink-0"}
                 style={{background:"#E6F6FB",color:"#007A99",border:"1px solid rgba(0,169,206,0.35)"}}
-                title="See past reviews for this program or start a new one">📋 Program Reviews →</button>
+                title="Opens this program's review.  If it has none yet, starts one with the program filled in.">📋 Program Review →</button>
             )}
           </div>
         )}
@@ -4937,12 +4937,23 @@ function ProgramReviewSection({db,programs=[],staffName="",isManager=false,targe
 
   // Arrived here from a program's "Program Reviews" link: filter the list to that
   // program and clear any other filters so its history is the first thing shown.
+  // It opens that program's own review: the most recent one for the same season and
+  // fiscal year if there is one, otherwise a new full review with the program filled in.
+  const [openedFor,setOpenedFor]=useState(null);
   useEffect(()=>{
-    if(!targetProgram) return;
-    setSearch(targetProgram.name||"");
-    setFyFilter("all");setDecFilter("all");
-    setView("list");setDetailRow(null);
-  },[targetProgram]);
+    if(!targetProgram||loading||openedFor===targetProgram) return;
+    setOpenedFor(targetProgram);
+    const nk=x=>(x||"").trim().toLowerCase().replace(/\s+/g," ");
+    const fy=ADMIN_FYS.find(f=>f.slice(-2)===String(targetProgram.year||"").slice(-2))||ADMIN_CUR;
+    // same program and fiscal year; the season must match too when the review form offers that season
+    // (older reviews say "Year-Round" or "Annual" where programs say "All Year")
+    const sk=x=>{const k=nk(x).replace(/-/g," ");return k==="year round"||k==="annual"?"all year":k;};
+    const ps=targetProgram.season||"", strict=SEASONS_LIST.includes(ps);
+    const mine=reviews.filter(r=>nk(r.program_name)===nk(targetProgram.name)&&r.fy===fy&&(!strict||sk(r.season)===sk(ps)));
+    setSearch(targetProgram.name||""); setFyFilter("all"); setDecFilter("all"); setDetailRow(null);
+    if(mine.length) startEdit(mine[0]); else startNewFor(targetProgram);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[targetProgram,loading]);
   // Clicking the Program Review tab itself always lands on the full list
   useEffect(()=>{
     if(!listRequest) return;
@@ -9040,7 +9051,7 @@ function Reference({isManager,db,programs,staffName,onOpenProgram=null,onAddProg
         <FeeReportTab programs={programs} onOpenProgram={onOpenProgram} onAddProgram={onAddProgram} staffName={staffName} isManager={isManager}/>
       )}
       {sec==="datacheck"&&(
-        <DataCheckTab programs={programs} onOpenProgram={onOpenProgram} isManager={isManager} staffName={staffName}/>
+        <DataCheckTab programs={programs} onOpenProgram={onOpenProgram?p=>onOpenProgram(p,"datacheck"):null} isManager={isManager} staffName={staffName}/>
       )}
       {sec==="rollover"&&isManager&&(
         <RolloverTab programs={programs} db={db} staffName={staffName} onDone={onConfigChanged}/>
@@ -11234,9 +11245,12 @@ function AppInner() {
   const [reviewVisited,setReviewVisited]   = useState(false);  // once visited, Program Review stays mounted (hidden) so you return to the exact review and step you left
   const [cameFromReview,setCameFromReview] = useState(false);  // program form opened from a review: show "Back to review" and return there after Save
   useEffect(()=>{ if(tab==="review") setReviewVisited(true); },[tab]);
-  const openProgramFromReview = p=>{ setReviewTarget(null); setCameFromReview(true); setEditingProgram(p); setAddingProgram(false); setTab("programs"); };
+  const openProgramFromReview = p=>{ setReviewTarget(null); setCameFromCheck(false); setCameFromReview(true); setEditingProgram(p); setAddingProgram(false); setTab("programs"); };
   const [reviewListRequest,setReviewListRequest]=useState(0);
   const backToReview = ()=>{ setEditingProgram(null); setAddingProgram(false); setCameFromReview(false); setTab("review"); };
+  // Program opened from Data Check: Save, Cancel and the back button all return to Data Check
+  const [cameFromCheck,setCameFromCheck]   = useState(false);
+  const backToCheck = ()=>{ setEditingProgram(null); setAddingProgram(false); setCameFromCheck(false); setRefSecRequest({sec:"datacheck",n:Date.now()}); setTab("kpi"); };
   // Persisted Programs list filters — survive program open/close
   const currentFY = (()=>{const d=new Date();const y=d.getMonth()>=DISTRICT_CONFIG.fyStartMonth?d.getFullYear():d.getFullYear()-1;return `${String(y).slice(-2)}-${String(y+1).slice(-2)}`;})();
   const [plFilters,setPlFilters]           = useState({staff:new Set(),area:new Set(),season:new Set(),year:new Set([currentFY])});
@@ -11321,6 +11335,7 @@ function AppInner() {
         if(e) throw e;
         await fetchAll(); setReturnToYear(toFY(data.year));
         if(cameFromReview){ backToReview(); }
+        else if(cameFromCheck){ backToCheck(); }
         else { setEditingProgram(null); setAddingProgram(false); setTab("programs"); }
       } else {
         const nk=x=>(x||"").trim().toLowerCase().replace(/\s+/g," ");
@@ -11493,7 +11508,7 @@ function AppInner() {
       <nav style={{backgroundColor:"#ffffff",borderBottom:"1px solid rgba(92,70,43,0.10)"}}>
         <div className="max-w-5xl mx-auto flex gap-0 px-4 overflow-x-auto">
           {tabs.map(t=>(
-            <button key={t.id} onClick={()=>{setTab(t.id);setEditingProgram(null);setAddingProgram(false);setReviewTarget(null);setCameFromReview(false);if(t.id==="review") setReviewListRequest(k=>k+1);}}
+            <button key={t.id} onClick={()=>{setTab(t.id);setEditingProgram(null);setAddingProgram(false);setReviewTarget(null);setCameFromReview(false);setCameFromCheck(false);if(t.id==="review") setReviewListRequest(k=>k+1);}}
               className="px-4 py-3 text-xs font-bold whitespace-nowrap transition"
               style={{
                 letterSpacing:"0.10em",
@@ -11552,9 +11567,10 @@ function AppInner() {
                 onDelete={handleDeleteProgram}
                 onArchive={handleArchiveProgram}
                 onDuplicate={p=>setDupProgram(p)}
-                onOpenReviews={p=>{setReviewTarget(p);setEditingProgram(null);setAddingProgram(false);setCameFromReview(false);setTab("review");}}
-                onBackToReview={cameFromReview?backToReview:null}
-                onCancel={()=>{if(cameFromReview){backToReview();return;} if(editingProgram?.year) setReturnToYear(toFY(editingProgram.year));setEditingProgram(null);setAddingProgram(false);}}
+                onOpenReviews={p=>{setReviewTarget({...p});setEditingProgram(null);setAddingProgram(false);setCameFromReview(false);setCameFromCheck(false);setTab("review");}}
+                onBackToReview={cameFromReview?backToReview:cameFromCheck?backToCheck:null}
+                backLabel={cameFromReview?"← Back to review":"← Back to Data Check"}
+                onCancel={()=>{if(cameFromReview){backToReview();return;} if(cameFromCheck){backToCheck();return;} if(editingProgram?.year) setReturnToYear(toFY(editingProgram.year));setEditingProgram(null);setAddingProgram(false);}}
                 saving={saving}/>
             )}
             {tab==="kpi"&&<Reference isManager={effectiveManager} db={supabase} programs={programs} staffName={staffName}
@@ -11562,7 +11578,7 @@ function AppInner() {
               onEditProgram={p=>{setEditingProgram(p);setTab("programs");}}
               onConfigChanged={()=>fetchAll()}
               onAddProgram={()=>{setReviewTarget(null);setEditingProgram(null);setAddingProgram(true);setTab("programs");}}
-              onOpenProgram={p=>{setReviewTarget(null);setEditingProgram(p);setAddingProgram(false);setTab("programs");}}/>}
+              onOpenProgram={(p,from)=>{setReviewTarget(null);setCameFromReview(false);setCameFromCheck(from==="datacheck");setEditingProgram(p);setAddingProgram(false);setTab("programs");}}/>}
             {reviewVisited&&(
               <div style={tab==="review"?undefined:{display:"none"}}>
                 <ProgramReviewSection db={supabase} programs={programs} staffName={staffName} isManager={effectiveManager}
