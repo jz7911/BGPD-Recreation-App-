@@ -7844,7 +7844,7 @@ const DATA_CHECKS=[
   {id:"site",    label:"No building or park",           why:"No infrastructure or land charge, and it is missing from the Capital tab's program list.", test:(p)=>!p.facility},
   {id:"room",    label:"Building set, no room",         why:"The infrastructure charge uses the whole building's rate instead of the room's.", test:(p)=>!!p.facility&&!p.room&&capRoomsFor(p.facility).length>0},
   {id:"capacity",label:"Enrollment but no capacity",    why:"Fill rate cannot be figured, so the fee rule cannot tell a price problem from a volume problem.", test:(p,c)=>c.cr.enrollment>0&&!(c.cr.capacity>0)},
-  {id:"over",    label:"Enrollment over capacity",      why:"One of the two numbers is wrong.",                                        test:(p,c)=>c.cr.capacity>0&&c.cr.enrollment>c.cr.capacity},
+  {id:"nocost",  label:"Ran with no direct costs",      why:"Revenue or enrollment is entered but personnel, supplies and contractual are all $0, so cost recovery reads far too high.", test:(p,c)=>{const r=calcCR(c.pa,"act_");return (r.enrollment>0||r.revenue>0)&&!(r.direct>0);}},
   {id:"category",label:"No service category",           why:"There is no cost recovery target to compare against.",                    test:(p)=>!p.service_category},
   {id:"fee",     label:"No fee entered",                why:"The Master Fee Report falls back to revenue per participant.",            test:(p,c)=>c.ran&&!(parseFloat(p.fee)>0)},
 ];
@@ -11619,11 +11619,12 @@ const CIF_PARK = [
 ];
 const CIF_FAC = [
   {key:"visits",     label:"Annual visits",              field:"score_visits",     max:4, help:"Visits to the facility.  Busier facilities score lower (more need)."},
-  {key:"seasonal",   label:"Seasonal",                   field:"score_seasonal",   max:4, help:"Whether the facility is open part of the year or all year."},
-  {key:"revenue",    label:"Revenue generating",         field:"score_revenue",    max:4, help:"Whether the facility brings in revenue."},
+  {key:"seasonal",   label:"Seasonal",                   field:"score_seasonal",   max:1, help:"0 open all year, 1 seasonal."},
+  {key:"revenue",    label:"Revenue generating",         field:"score_revenue",    max:1, help:"0 not revenue generating, 1 revenue generating."},
   {key:"condition",  label:"Condition of facility",      field:"score_condition",  max:3, help:"0 Critical, 1 Poor, 2 Fair, 3 Good."},
-  {key:"ada",        label:"Open ADA items",             field:"score_ada",        max:3, help:"Open barriers from the transition plan.  More open items score lower."},
+  {key:"ada",        label:"Open ADA items",             field:"score_ada",        max:4, help:"Open barriers from the transition plan.  More open items score lower."},
 ];
+const CAP_NAME_ALIASES = {"mill creek park":"Millcreek Park","amberley trail":"Amberleigh","nicole park / site 21":"Nicole Park","windfield detention":"Windfield Park","northwood detention":"Northwood Park","spray n play":"Spray N' Play","amphitheater concessions":"Amphitheater Concessions Building","rick drazner park facility":"Drazner Park Facility","willow stream concessions":"Willow Stream Concessions Building","dale ducommun parks maintenance facility":"Emmerich Facility","bgra building":"BGRA - Keith Sonne Building","childrens park":"Children's Park","frenchmen's cove":"Frenchmen's Cove Park","scott jacobson community arts center park":"Community Arts Center"};
 const capCats=kind=>kind==="facility"?CIF_FAC:CIF_PARK;
 const CIF_CATS = CIF_PARK;
 const CAP_DEFAULT_WEIGHTS = {visits:0.15,amenities:0.10,population:0.20,school:0.05,condition:0.30,ada:0.20};
@@ -12139,11 +12140,13 @@ function CapAssets(P){
   const classes=[...new Set(parks.map(p=>p.classification).filter(Boolean))];
   const list=(kind==="park"?parks:facilities).filter(a=>cls==="all"||a.classification===cls).filter(a=>!q||a.name.toLowerCase().includes(q.toLowerCase()));
   const costFor=a=>itemsFor(a).filter(capOpen).reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
+  // Replacement value per acre (parks) or per square foot (facilities), from the asset list.
+  const unitFor=a=>{const d=parseFloat(kind==="park"?a.acres:a.sqft);const c=costFor(a);return d>0&&c>0?c/d:null;};
   const dueFor=a=>itemsFor(a).filter(it=>capIsBacklog(it,thisYear)).length;
   const riskFor=a=>{const o=itemsFor(a).filter(capOpen);return o.length?Math.max(...o.map(it=>capRisk(it,thisYear))):null;};
   const score=a=>parkScore(scored.find(s=>s.name===a.name));
   const sorted=[...list].sort((x,y)=>{
-    const g=a=>{switch(sort.key){case"name":return a.name;case"class":return a.classification||"";case"acres":return parseFloat(a.acres)||0;case"sqft":return parseFloat(a.sqft)||0;case"visits":return a.visits_2024||0;case"pop":return a.service_pop||0;case"ada":return a.ada_open||0;case"score":{const s=score(a);return s===null?99:s;}case"cost":return costFor(a);case"due":return dueFor(a);case"pci":return pciFor(a)??-1;case"risk":return riskFor(a)??-1;case"built":return a.year_built||0;default:return a.name;}};
+    const g=a=>{switch(sort.key){case"name":return a.name;case"class":return a.classification||"";case"acres":return parseFloat(a.acres)||0;case"sqft":return parseFloat(a.sqft)||0;case"visits":return a.visits_2025||0;case"pop":return a.service_pop||0;case"ada":return a.ada_open||0;case"score":{const s=score(a);return s===null?99:s;}case"cost":return costFor(a);case"unit":return unitFor(a)??-1;case"due":return dueFor(a);case"pci":return pciFor(a)??-1;case"risk":return riskFor(a)??-1;case"built":return a.year_built||0;default:return a.name;}};
     const A=g(x),B=g(y); return (A<B?-1:A>B?1:0)*sort.dir;
   });
   const th=(key,label,right)=><CapTh right={right} onClick={()=>setSort(s=>({key,dir:s.key===key?-s.dir:(key==="name"||key==="class"||key==="score"?1:-1)}))} active={sort.key===key} dir={sort.dir}>{label}</CapTh>;
@@ -12161,7 +12164,7 @@ function CapAssets(P){
     <div className="rounded overflow-hidden" style={capCard}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
         <thead><tr style={capThead}>
-          {th("name","Name")}{kind==="park"?th("class","Class"):th("built","Built")}{kind==="park"?th("acres","Acres",true):th("sqft","Sq ft",true)}{kind==="park"&&th("visits","Visits 2024",true)}{th("ada","ADA open",true)}{th("score","Score",true)}{th("pci","Cond. index",true)}{th("risk","Worst asset",true)}{th("due","Backlog",true)}{th("cost","Replace value",true)}
+          {th("name","Name")}{kind==="park"?th("class","Class"):th("built","Built")}{kind==="park"?th("acres","Acres",true):th("sqft","Sq ft",true)}{kind==="park"&&th("visits","Visits 2025",true)}{th("ada","ADA open",true)}{th("score","Score",true)}{th("pci","Cond. index",true)}{th("risk","Worst asset",true)}{th("due","Backlog",true)}{th("cost","Replace value",true)}{th("unit",kind==="park"?"Per acre":"Per sq ft",true)}
         </tr></thead>
         <tbody>
           {sorted.map(a=>{const s=score(a);const pc=pciFor(a);const pb=capPciBand(pc);const rk=riskFor(a);return (
@@ -12169,13 +12172,14 @@ function CapAssets(P){
               <td style={capTd(false,{fontWeight:600})}><button onClick={()=>setSelected(a.name)} style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer",fontWeight:600,textAlign:"left"}}>{a.name}</button>{a.code&&<span className="text-xs ml-1" style={{color:"#A09080"}}>{a.code}</span>}</td>
               <td style={capTd(false,{color:"#6B5744"})}>{kind==="park"?(a.classification||"—").replace(/ Parks?$/,"").replace(" / Detention / Retention Areas",""):(a.year_built||"—")}</td>
               <td style={capTd(true)}>{kind==="park"?capNum(a.acres):capNum(a.sqft)}</td>
-              {kind==="park"&&<td style={capTd(true)}>{a.visits_2024?a.visits_2024.toLocaleString():"—"}</td>}
+              {kind==="park"&&<td style={capTd(true)}>{a.visits_2025?a.visits_2025.toLocaleString():"—"}</td>}
               <td style={capTd(true)}>{a.ada_open??(ada.find(r=>r.location===a.name)?.remaining??"—")}</td>
               <td style={capTd(true,{fontWeight:700,color:s===null?"#A09080":s<1.8?"#E35205":s<2.3?"#8A5E00":"#4A6B00"})}>{s===null?"—":s.toFixed(2)}</td>
               <td style={capTd(true,{color:pb.c,fontWeight:700})}>{pc===null?"—":`${(pc*100).toFixed(0)}%`}</td>
               <td style={capTd(true,{color:rk===null?"#A09080":capRiskColor(rk),fontWeight:700})}>{rk===null?"—":CAP_COND_LABEL[3-rk]}</td>
               <td style={capTd(true,{color:dueFor(a)>0?"#E35205":undefined,fontWeight:dueFor(a)>0?700:400})}>{dueFor(a)||"—"}</td>
               <td style={capTd(true)}>{capMoneyK(costFor(a))}</td>
+              <td style={capTd(true)}>{unitFor(a)===null?"—":kind==="park"?capMoneyK(unitFor(a)):`$${unitFor(a).toFixed(0)}`}</td>
             </tr>);})}
         </tbody>
       </table>
@@ -12269,8 +12273,8 @@ function CapAssetDetail(P){
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 mt-4 sm:grid-cols-4">
-        {a.kind==="park"?[fact("Acres",capNum(a.acres)),fact("Trail / path",a.trail_lf?`${capNum(a.trail_lf)} lf`:null),fact("Amenities",a.amenity_count),fact("County",a.county),fact("Population served",a.service_pop?.toLocaleString()),fact("Visits 2024",a.visits_2024?.toLocaleString()),fact("Visits 2023",a.visits_2023?.toLocaleString()),fact("Playground visits 2024",a.pg_visits_2024?.toLocaleString()),fact("Owned",a.owned),fact("Bathrooms",a.bathrooms),fact("Parking",a.parking),fact("School adjacent",a.school_adjacent),fact("OSLAD",a.oslad),fact("Future OSLAD",a.oslad_future),fact("Playground installed",a.playground_installed),fact("Major road",a.major_road)]
-          :[fact("Square feet",capNum(a.sqft)),fact("Year built",a.year_built),fact("Purchased",a.year_purchased),fact("Last renovated",a.last_renovated),fact("County",a.county),fact("Staffed full time",a.staffed_full_time?"Yes":"No"),fact("Seasonal",a.seasonal?"Yes":"No")]}
+        {a.kind==="park"?[fact("Acres",capNum(a.acres)),fact("Trail / path",a.trail_lf?`${capNum(a.trail_lf)} lf`:null),fact("Amenities",a.amenity_count),fact("County",a.county),fact("Population served",a.service_pop?.toLocaleString()),fact("Visits 2025",a.visits_2025?.toLocaleString()),fact("Visits 2024",a.visits_2024?.toLocaleString()),fact("Visits 2023",a.visits_2023?.toLocaleString()),fact("Playground visits 2024",a.pg_visits_2024?.toLocaleString()),fact("Owned",a.owned),fact("Bathrooms",a.bathrooms),fact("Parking",a.parking),fact("School adjacent",a.school_adjacent),fact("OSLAD",a.oslad),fact("Future OSLAD",a.oslad_future),fact("Playground installed",a.playground_installed),fact("Major road",a.major_road),fact("Replace value per acre",parseFloat(a.acres)>0&&cost>0?capMoneyK(cost/parseFloat(a.acres)):null)]
+          :[fact("Square feet",capNum(a.sqft)),fact("Year built",a.year_built),fact("Purchased",a.year_purchased),fact("Last renovated",a.last_renovated),fact("County",a.county),fact("Staffed full time",a.staffed_full_time?"Yes":"No"),fact("Seasonal",a.seasonal?"Yes":"No"),fact("Visits 2025",a.visits_2025?.toLocaleString()),fact("Replace value per sq ft",parseFloat(a.sqft)>0&&cost>0?`$${(cost/parseFloat(a.sqft)).toFixed(0)}`:null)]}
       </div>
       {a.comments&&<div className="text-xs mt-3 italic" style={{color:"#6B5744"}}>{a.comments}</div>}
       {amen.length>0&&<div className="mt-3 flex gap-1 flex-wrap">{amen.map(([k,v])=><span key={k} className="text-xs px-2 py-0.5 rounded" style={{background:"#F3EFE8",color:"#5C462B"}}>{k}{v!==1?` × ${v}`:""}</span>)}</div>}
@@ -12767,7 +12771,7 @@ function CapPerAcre(P){
     if(error){flash("Could not save: "+error.message);return;}
     _fyConfig[fy]={...(_fyConfig[fy]||{fiscal_year:fy}),...patch}; flash("Saved");
   }
-  const rows=parks.filter(p=>parseFloat(p.acres)>0).map(p=>{const ac=parseFloat(p.acres);const c=rate?ac*rate:null;const v=p.visits_2024||null;return {p,ac,c,v,pv:c&&v?c/v:null};});
+  const rows=parks.filter(p=>parseFloat(p.acres)>0).map(p=>{const ac=parseFloat(p.acres);const c=rate?ac*rate:null;const v=p.visits_2025||null;return {p,ac,c,v,pv:c&&v?c/v:null};});
   rows.sort((a,b)=>{const g=r=>sort.key==="name"?r.p.name:sort.key==="acres"?r.ac:sort.key==="cost"?(r.c||0):sort.key==="visits"?(r.v||0):sort.key==="pv"?(r.pv??-1):(r.p.classification||"");const A=g(a),B=g(b);return (A<B?-1:A>B?1:0)*sort.dir;});
   const th=(key,label,right)=><CapTh right={right} onClick={()=>setSort(s=>({key,dir:s.key===key?-s.dir:(key==="name"||key==="class"?1:-1)}))} active={sort.key===key} dir={sort.dir}>{label}</CapTh>;
   const byClass={};rows.forEach(r=>{const k=(r.p.classification||"Other").replace(/ Parks?$/,"").replace(" / Detention / Retention Areas","");byClass[k]=byClass[k]||{ac:0,c:0,n:0};byClass[k].ac+=r.ac;byClass[k].c+=r.c||0;byClass[k].n++;});
@@ -12795,7 +12799,7 @@ function CapPerAcre(P){
     {rate&&<div className="rounded p-3 flex gap-4 flex-wrap text-xs" style={capCard}>{Object.entries(byClass).sort((a,b)=>b[1].c-a[1].c).map(([k,v])=><div key={k}><b style={{color:"#3d2b1a"}}>{k}</b>: {v.n} parks · {capNum(v.ac)} ac · {capMoneyK(v.c)}/yr</div>)}</div>}
     <div className="rounded overflow-hidden" style={capCard}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
-        <thead><tr style={capThead}>{th("name","Park")}{th("class","Class")}{th("acres","Acres",true)}{th("cost","Cost per year",true)}{th("visits","Visits 2024",true)}{th("pv","Cost per visit",true)}</tr></thead>
+        <thead><tr style={capThead}>{th("name","Park")}{th("class","Class")}{th("acres","Acres",true)}{th("cost","Cost per year",true)}{th("visits","Visits 2025",true)}{th("pv","Cost per visit",true)}</tr></thead>
         <tbody>{rows.map(r=>(
           <tr key={r.p.name} style={{borderTop:"1px solid rgba(92,70,43,0.08)"}}>
             <td style={capTd(false,{fontWeight:600,color:"#3d2b1a"})}>{r.p.name}</td>
@@ -12903,9 +12907,9 @@ const CAP_IMPORT_TARGETS={
     nums:["priority","install_year","useful_life","repl_cost","repl_year","condition"],
     help:"One row per asset.  Needs location and name; matches existing assets on those two (case does not matter) and updates the columns you include, adds rows it cannot match.  Optional columns: facility, item_type (amenity, facility, vehicle), priority 0 to 3, install_year, useful_life, repl_cost, repl_year, condition 0 to 3 (0 Critical, 1 Poor, 2 Fair, 3 Good), condition_date, condition_by, funding_fy, status, notes."},
   assets:{label:"Parks and facilities (visits, population, ADA, scores)",key:["name"],
-    cols:{name:["name","park","facility","site"],visits_2023:["visits_2023","2023_visits"],visits_2024:["visits_2024","2024_visits","visits"],pg_visits_2024:["pg_visits_2024","playground_visits_2024"],service_pop:["service_pop","population","service_population"],ada_open:["ada_open","open_ada","ada"],acres:["acres"],sqft:["sqft","square_feet"],amenity_count:["amenity_count","amenities"],score_visits:["score_visits"],score_amenities:["score_amenities"],score_population:["score_population"],score_school:["score_school"],score_condition:["score_condition"],score_ada:["score_ada"],score_seasonal:["score_seasonal","seasonal_score"],score_revenue:["score_revenue","revenue_score","revenue_generating"],capital_rate_per_hr:["capital_rate_per_hr","infrastructure_rate"]},
-    nums:["visits_2023","visits_2024","pg_visits_2024","service_pop","ada_open","acres","sqft","amenity_count","score_visits","score_amenities","score_population","score_school","score_condition","score_ada","score_seasonal","score_revenue","capital_rate_per_hr"],
-    help:"One row per park or facility.  Needs name, matched to the Capital tab's names exactly (case does not matter).  Rows that do not match are listed and skipped, never added.  Include only the columns you are updating: visits_2023, visits_2024, service_pop, ada_open, acres, sqft, amenity_count, and the score_ columns (parks: visits, amenities, population, school, condition, ada; facilities: visits, seasonal, revenue, condition, ada)."},
+    cols:{name:["name","park","facility","site"],visits_2023:["visits_2023","2023_visits"],visits_2024:["visits_2024","2024_visits"],visits_2025:["visits_2025","2025_visits","visits"],pg_visits_2024:["pg_visits_2024","playground_visits_2024"],service_pop:["service_pop","population","service_population"],ada_open:["ada_open","open_ada","ada"],acres:["acres"],sqft:["sqft","square_feet"],amenity_count:["amenity_count","amenities"],score_visits:["score_visits"],score_amenities:["score_amenities"],score_population:["score_population"],score_school:["score_school"],score_condition:["score_condition"],score_ada:["score_ada"],score_seasonal:["score_seasonal","seasonal_score"],score_revenue:["score_revenue","revenue_score","revenue_generating"],capital_rate_per_hr:["capital_rate_per_hr","infrastructure_rate"]},
+    nums:["visits_2023","visits_2024","visits_2025","pg_visits_2024","service_pop","ada_open","acres","sqft","amenity_count","score_visits","score_amenities","score_population","score_school","score_condition","score_ada","score_seasonal","score_revenue","capital_rate_per_hr"],
+    help:"One row per park or facility.  Needs name, matched to the Capital tab's names (case does not matter, and the planner's spellings of the same place are recognized).  Rows that do not match are listed and skipped, never added.  Include only the columns you are updating: visits_2023, visits_2024, visits_2025, service_pop, ada_open, acres, sqft, amenity_count, and the score_ columns (parks: visits, amenities, population, school, condition, ada; facilities: visits, seasonal, revenue, condition, ada)."},
   history:{label:"Capital history (completed projects)",key:null,
     cols:{fy:["fy","fiscal_year","year"],facility:["facility","building"],location:["location","park","site"],description:["description","project","name"],total:["total","amount","cost"],new_construction:["new_construction","new"],notes:["notes","note"]},
     nums:["total"],
@@ -12921,7 +12925,10 @@ function CapImport(P){
   const parsed=useMemo(()=>text?capParseCSV(text):{headers:[],rows:[]},[text]);
   const colMap=useMemo(()=>{const m={};Object.entries(T.cols).forEach(([field,alts])=>{const h=parsed.headers.find(h=>alts.includes(h));if(h)m[field]=h;});return m;},[parsed,T]);
   const norm=v=>String(v||"").trim().toLowerCase();
-  const assetByName=useMemo(()=>{const m={};assets.forEach(a=>{m[norm(a.name)]=a;});return m;},[assets]);
+  const assetByName=useMemo(()=>{const m={};assets.forEach(a=>{m[norm(a.name)]=a;});
+    // The planner's sheets spell some places differently.  Point her spellings at the app's names.
+    Object.entries(CAP_NAME_ALIASES).forEach(([alias,name])=>{if(m[norm(name)]&&!m[alias])m[alias]=m[norm(name)];});
+    return m;},[assets]);
   const itemByKey=useMemo(()=>{const m={};items.forEach(it=>{m[norm(it.location)+"|"+norm(it.name)]=it;});return m;},[items]);
   const plan=useMemo(()=>{
     const out={update:[],insert:[],skip:[],fields:Object.keys(colMap)};
