@@ -216,6 +216,13 @@ function capRoomRate(facility, room){
   if(!r||!(parseFloat(r.sqft)>0)||!(bs>0)) return null;
   const share=parseFloat(r.sqft)/bs; return {rate:br*share, share, sqft:parseFloat(r.sqft), label:r.room};
 }
+// A park's replacement value from the asset list, in total and per acre; null when acres or assets are missing
+function capParkPerAcre(name){
+  const a=_capAssets[name]; if(!a||a.kind!=="park") return null;
+  const ac=parseFloat(a.acres)||0;
+  const total=_capItems.filter(it=>it.status!=="done"&&it.status!=="removed"&&it.location===name&&!it.facility).reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
+  return {acres:ac,total,perAcre:ac>0&&total>0?total/ac:null};
+}
 function capAssetNames(){ const all=Object.values(_capAssets); return {facilities:all.filter(a=>a.kind==="facility").map(a=>a.name).sort(), parks:all.filter(a=>a.kind==="park").map(a=>a.name).sort()}; }   // set after the first successful fetch so refreshes never unmount the page
 // mode "current" = the rates every screen uses today.
 // mode "proposed" = the side by side preview a manager can turn on in Formula Config;
@@ -3716,6 +3723,11 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                           {rooms.map(r=><option key={r.room} value={r.room}>{r.room}{r.sqft?` · ${Math.round(r.sqft).toLocaleString()} sf`:""}</option>)}
                         </select>
                         <div className="text-xs" style={{color:"#8A7A6A"}}>{rr?`Infrastructure charge: $${rr.rate.toFixed(2)} per hour (${(rr.share*100).toFixed(1)}% of the building's $${(rr.rate/rr.share).toFixed(2)}/hr).`:p.room?"This building has no hours open entered yet, so no charge applies until a manager adds them on the Capital tab.":"The room sets the share of the building's wear this program carries."}</div>
+                      </div>);})()}
+                    {capAssetFor(p.facility)?.kind==="park"&&(()=>{const pa=capParkPerAcre(p.facility);const cfg=getFyConfig(p.year);const land=cfg.outdoorRate>0?cfg.outdoorRate:cfg.facilityRate;const infra=parseFloat(capAssetFor(p.facility).capital_rate_per_hr)||cfg.capitalRate||0;return (
+                      <div className="mt-1 text-xs rounded px-3 py-2" style={{background:"#F8F6F2",color:"#5C462B"}}>
+                        <div><b>Cost per acre:</b> {pa&&pa.perAcre?`$${Math.round(pa.perAcre).toLocaleString()} to replace what is in this park, per acre`:"not available yet for this park"}{pa&&pa.acres>0?` (${pa.acres} acres${pa.total>0?`, $${Math.round(pa.total).toLocaleString()} in total`:""}).`:"."}</div>
+                        <div style={{color:"#8A7A6A"}}>This program is charged ${land.toFixed(2)} per hour here{infra>0?` and $${infra.toFixed(2)} per hour for infrastructure`:""}.  The cost per acre is shown for reference and does not change the charge.</div>
                       </div>);})()}
                   </div>);})()}
                 <div>
