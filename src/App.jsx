@@ -233,7 +233,10 @@ function capParkPerAcre(name){
   const a=_capAssets[name]; if(!a||a.kind!=="park") return null;
   const ac=parseFloat(a.acres)||0;
   const total=_capItems.filter(it=>it.status!=="done"&&it.status!=="removed"&&it.location===name&&!it.facility).reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
-  return {acres:ac,total,perAcre:ac>0&&total>0?total/ac:null};
+  const its=_capItems.filter(it=>it.status!=="done"&&it.status!=="removed"&&it.location===name&&!it.facility);
+  const esc=parseFloat(_capCfg.escalation)>=0?parseFloat(_capCfg.escalation):0.05;
+  const avg=capPlannerAvg(its,new Date().getFullYear(),esc);
+  return {acres:ac,total,perAcre:ac>0&&total>0?total/ac:null,avgPerAcre:ac>0&&avg>0?avg/ac:null};
 }
 function capAssetNames(){ const all=Object.values(_capAssets); return {facilities:all.filter(a=>a.kind==="facility").map(a=>a.name).sort(), parks:all.filter(a=>a.kind==="park").map(a=>a.name).sort()}; }   // set after the first successful fetch so refreshes never unmount the page
 // mode "current" = the rates every screen uses today.
@@ -3738,7 +3741,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                       </div>);})()}
                     {capAssetFor(p.facility)?.kind==="park"&&(()=>{const pa=capParkPerAcre(p.facility);const pr=capParkRate(p.facility);return (
                       <div className="mt-1 text-xs rounded px-3 py-2" style={{background:"#F8F6F2",color:"#5C462B"}}>
-                        <div><b>Cost per acre:</b> {pa&&pa.perAcre?`$${Math.round(pa.perAcre).toLocaleString()} to replace what is in this park, per acre`:"not available yet for this park"}{pa&&pa.acres>0?` (${pa.acres} acres${pa.total>0?`, $${Math.round(pa.total).toLocaleString()} in total`:""}).`:"."}</div>
+                        <div><b>Cost per acre:</b> {pa&&pa.perAcre?`$${Math.round(pa.perAcre).toLocaleString()} to replace what is in this park today, per acre${pa.avgPerAcre?`; $${Math.round(pa.avgPerAcre).toLocaleString()} on the planner's average of today's and future cost`:""}`:"not available yet for this park"}{pa&&pa.acres>0?` (${pa.acres} acres${pa.total>0?`, $${Math.round(pa.total).toLocaleString()} in total`:""}).`:"."}</div>
                         <div style={{color:"#8A7A6A"}}>{pr?`Infrastructure charge: $${pr.rate.toFixed(2)} per hour (${pr.label.toLowerCase()}: $${Math.round(pr.perAcreYear).toLocaleString()} a year ÷ ${Math.round(pr.hrs).toLocaleString()} hours the park is open).`:"No infrastructure charge applies until this park has acreage and assets on the Capital tab."}</div>
                       </div>);})()}
                   </div>);})()}
@@ -11673,6 +11676,11 @@ function capEffYear(it,thisYear){const base=it.repl_year||((it.install_year&&it.
 function capStale(it,thisYear){if(!it.condition_date)return true;const y=parseInt(String(it.condition_date).slice(0,4));return thisYear-y>=3;}
 function capIsBacklog(it,thisYear){if(!capOpen(it)||!(parseFloat(it.repl_cost)>0))return false;const e=capEffYear(it,thisYear);return (e!==null&&e<=thisYear)||(capRated(it)&&it.condition<=1);}
 function capFuture(it,thisYear,esc){const c=parseFloat(it.repl_cost)||0;const e=capEffYear(it,thisYear);const n=Math.max(0,(e||thisYear)-thisYear);return c*Math.pow(1+(esc||0),n);}
+// The planner's sheet: future cost = today's cost grown by the escalation rate for each year between the
+// upcoming fiscal year and the replacement year.  Her "average cost" per acre or square foot is the
+// midpoint of today's cost and that future cost.
+function capPlannerFuture(it,thisYear,esc){const c=parseFloat(it.repl_cost)||0;const y=it.repl_year||null;if(y===null)return c;return c*Math.pow(1+(esc||0),Math.abs(y-(thisYear+1)));}
+function capPlannerAvg(items,thisYear,esc){return items.reduce((s,it)=>s+((parseFloat(it.repl_cost)||0)+capPlannerFuture(it,thisYear,esc))/2,0);}
 function capPciBand(p){return p===null?{t:"—",c:"#A09080"}:p<=0.20?{t:"Good",c:"#4A6B00"}:p<0.30?{t:"Fair",c:"#8A5E00"}:{t:"Poor",c:"#E35205"};}
 function capInvestScore(years){if(years===null)return 0;return years<=2?4:years<=5?3:years<=10?2:years<=15?1:0;}
 function capTrendScore(a){if(!a.visits_2023||!a.visits_2024)return null;const d=(a.visits_2024-a.visits_2023)/a.visits_2023;return d>=0.10?1:d<=-0.10?3:2;}
@@ -12166,11 +12174,14 @@ function CapAssets(P){
   const costFor=a=>itemsFor(a).filter(capOpen).reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
   // Replacement value per acre (parks) or per square foot (facilities), from the asset list.
   const unitFor=a=>{const d=parseFloat(kind==="park"?a.acres:a.sqft);const c=costFor(a);return d>0&&c>0?c/d:null;};
+  // The planner's summary figure: the midpoint of today's cost and her future cost, per acre or square foot
+  const escP=parseFloat(_capCfg.escalation)>=0?parseFloat(_capCfg.escalation):0.05;
+  const avgFor=a=>{const d=parseFloat(kind==="park"?a.acres:a.sqft);const c=capPlannerAvg(itemsFor(a).filter(capOpen),thisYear,escP);return d>0&&c>0?c/d:null;};
   const dueFor=a=>itemsFor(a).filter(it=>capIsBacklog(it,thisYear)).length;
   const riskFor=a=>{const o=itemsFor(a).filter(capOpen);return o.length?Math.max(...o.map(it=>capRisk(it,thisYear))):null;};
   const score=a=>parkScore(scored.find(s=>s.name===a.name));
   const sorted=[...list].sort((x,y)=>{
-    const g=a=>{switch(sort.key){case"name":return a.name;case"class":return a.classification||"";case"acres":return parseFloat(a.acres)||0;case"sqft":return parseFloat(a.sqft)||0;case"visits":return a.visits_2025||0;case"pop":return a.service_pop||0;case"ada":return a.ada_open||0;case"score":{const s=score(a);return s===null?99:s;}case"cost":return costFor(a);case"unit":return unitFor(a)??-1;case"due":return dueFor(a);case"pci":return pciFor(a)??-1;case"risk":return riskFor(a)??-1;case"built":return a.year_built||0;default:return a.name;}};
+    const g=a=>{switch(sort.key){case"name":return a.name;case"class":return a.classification||"";case"acres":return parseFloat(a.acres)||0;case"sqft":return parseFloat(a.sqft)||0;case"visits":return a.visits_2025||0;case"pop":return a.service_pop||0;case"ada":return a.ada_open||0;case"score":{const s=score(a);return s===null?99:s;}case"cost":return costFor(a);case"unit":return unitFor(a)??-1;case"avg":return avgFor(a)??-1;case"due":return dueFor(a);case"pci":return pciFor(a)??-1;case"risk":return riskFor(a)??-1;case"built":return a.year_built||0;default:return a.name;}};
     const A=g(x),B=g(y); return (A<B?-1:A>B?1:0)*sort.dir;
   });
   const th=(key,label,right)=><CapTh right={right} onClick={()=>setSort(s=>({key,dir:s.key===key?-s.dir:(key==="name"||key==="class"||key==="score"?1:-1)}))} active={sort.key===key} dir={sort.dir}>{label}</CapTh>;
@@ -12188,7 +12199,7 @@ function CapAssets(P){
     <div className="rounded overflow-hidden" style={capCard}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
         <thead><tr style={capThead}>
-          {th("name","Name")}{kind==="park"?th("class","Class"):th("built","Built")}{kind==="park"?th("acres","Acres",true):th("sqft","Sq ft",true)}{kind==="park"&&th("visits","Visits 2025",true)}{th("ada","ADA open",true)}{th("score","Score",true)}{th("pci","Cond. index",true)}{th("risk","Worst asset",true)}{th("due","Backlog",true)}{th("cost","Replace value",true)}{th("unit",kind==="park"?"Per acre":"Per sq ft",true)}
+          {th("name","Name")}{kind==="park"?th("class","Class"):th("built","Built")}{kind==="park"?th("acres","Acres",true):th("sqft","Sq ft",true)}{kind==="park"&&th("visits","Visits 2025",true)}{th("ada","ADA open",true)}{th("score","Score",true)}{th("pci","Cond. index",true)}{th("risk","Worst asset",true)}{th("due","Backlog",true)}{th("cost","Replace value",true)}{th("unit",kind==="park"?"Per acre today":"Per sq ft today",true)}{th("avg",kind==="park"?"Avg per acre":"Avg per sq ft",true)}
         </tr></thead>
         <tbody>
           {sorted.map(a=>{const s=score(a);const pc=pciFor(a);const pb=capPciBand(pc);const rk=riskFor(a);return (
@@ -12204,6 +12215,7 @@ function CapAssets(P){
               <td style={capTd(true,{color:dueFor(a)>0?"#E35205":undefined,fontWeight:dueFor(a)>0?700:400})}>{dueFor(a)||"—"}</td>
               <td style={capTd(true)}>{capMoneyK(costFor(a))}</td>
               <td style={capTd(true)}>{unitFor(a)===null?"—":kind==="park"?capMoneyK(unitFor(a)):`$${unitFor(a).toFixed(0)}`}</td>
+              <td style={capTd(true)} title="The planner's figure: the midpoint of today's replacement cost and the future replacement cost">{avgFor(a)===null?"—":kind==="park"?capMoneyK(avgFor(a)):`$${avgFor(a).toFixed(0)}`}</td>
             </tr>);})}
         </tbody>
       </table>
@@ -12447,7 +12459,7 @@ function CapAssetDetail(P){
 
 function CapHotList(P){
   const {items,parks,facilities,byName,parkScore,thisYear,curFY,rules,cfg,esc,saveItem,addItem,staffName,maintSites}=P;
-  const [mode,setMode]=useState("backlog");
+  const [mode,setMode]=useState("all");
   const [loc,setLoc]=useState("all");
   const [type,setType]=useState("all");
   const [status,setStatus]=useState("notdone");
@@ -12472,17 +12484,23 @@ function CapHotList(P){
   });
   rows.sort((x,y)=>{
     const rx=x.rank_override??9999, ry=y.rank_override??9999; if(rx!==ry)return rx-ry;
-    const kx=capRisk(x,thisYear), ky=capRisk(y,thisYear); if(kx!==ky)return ky-kx;
     const px=x.priority??9, py=y.priority??9; if(px!==py)return px-py;
+    const kx=capRisk(x,thisYear), ky=capRisk(y,thisYear); if(kx!==ky)return ky-kx;
     const sx=pScore(x)??9, sy=pScore(y)??9; if(sx!==sy)return sx-sy;
     return (parseFloat(y.repl_cost)||0)-(parseFloat(x.repl_cost)||0);
   });
   const total=rows.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0);
   const opTotal=rows.reduce((s,it)=>s+(parseFloat(it.op_impact)||0),0);
+  const futTotal=rows.reduce((s,it)=>s+capPlannerFuture(it,thisYear,esc),0);
+  // Life left the way the planner's sheet shows it: years from the upcoming fiscal year to the replacement year ÷ useful life
+  const lifeLeft=it=>{const y=it.repl_year||null;return y!==null&&it.useful_life>0?(y-(thisYear+1))/it.useful_life:null;};
+  // The planner's summary: every open asset by plan, with the count at each priority
+  const planRows=[["Vehicle - CAP","vehicle"],["Facility - CAP","facility"],["Parks - CAP","amenity"]].map(([label,t])=>{const its=items.filter(it=>it.item_type===t&&capOpen(it));return {label,n:its.length,p:[0,1,2,3].map(k=>its.filter(it=>it.priority===k).length),cost:its.reduce((s,it)=>s+(parseFloat(it.repl_cost)||0),0),fut:its.reduce((s,it)=>s+capPlannerFuture(it,thisYear,esc),0)};});
+  const planTot={label:"Grand Total",n:planRows.reduce((s,r)=>s+r.n,0),p:[0,1,2,3].map(k=>planRows.reduce((s,r)=>s+r.p[k],0)),cost:planRows.reduce((s,r)=>s+r.cost,0),fut:planRows.reduce((s,r)=>s+r.fut,0)};
   const escCsv=v=>{const t=String(v??"");return /[",\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;};
   function exportCSV(){
     const lines=[["Rank","Condition","Rated or estimated","Rated on","Priority","Asset","Location","Facility","Type","Installed","Useful life","Replace by (effective)","Years past due","Cost today","Future cost","Park score","Status","Funding FY","Operating impact","One for one","Removal reason","Finance ID","Notes"].join(",")];
-    rows.forEach((it,i)=>{const e=capEffYear(it,thisYear);lines.push([it.rank_override??i+1,CAP_COND_LABEL[capCondFactor(it,thisYear)],capRated(it)?"rated":"estimated from age",it.condition_date||"",it.priority??"",it.name,it.location,it.facility||"",it.item_type,it.install_year||"",it.useful_life||"",e||"",e?Math.max(0,thisYear-e):"",it.repl_cost||"",Math.round(capFuture(it,thisYear,esc)),pScore(it)?.toFixed(2)||"",it.status||"open",it.funding_fy||"",it.op_impact||"",it.one_for_one||"",it.removal_reason||"",it.finance_asset_id||"",it.notes||""].map(escCsv).join(","));});
+    rows.forEach((it,i)=>{const e=capEffYear(it,thisYear);lines.push([it.rank_override??i+1,CAP_COND_LABEL[capCondFactor(it,thisYear)],capRated(it)?"rated":"estimated from age",it.condition_date||"",it.priority??"",it.name,it.location,it.facility||"",it.item_type,it.install_year||"",it.useful_life||"",e||"",e?Math.max(0,thisYear-e):"",it.repl_cost||"",Math.round(capPlannerFuture(it,thisYear,esc)),pScore(it)?.toFixed(2)||"",it.status||"open",it.funding_fy||"",it.op_impact||"",it.one_for_one||"",it.removal_reason||"",it.finance_asset_id||"",it.notes||""].map(escCsv).join(","));});
     const blob=new Blob([lines.join("\n")],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`${DISTRICT_CONFIG.reportPrefix}-Asset-Priority-List-${curFY}.csv`;a.click();
   }
   const sel=(v,set,opts)=><select value={v} onChange={e=>set(e.target.value)} className="text-xs rounded px-2 py-1.5" style={capInput}>{opts.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select>;
@@ -12493,7 +12511,7 @@ function CapHotList(P){
   }
   return (<div className="space-y-3">
     <div className="rounded p-3 text-xs" style={{...capCard,color:"#6B5744"}}>
-      <b style={{color:"#3d2b1a"}}>The Asset Priority List is the asset inventory, worst condition first.</b>  Condition is 0 Critical, 1 Poor, 2 Fair, 3 Good.  A rating someone entered is used when there is one; otherwise the app estimates it from the asset's age.  Your manual rank pins anything to the top.  Ties break on priority, then the site's framework score, then cost.  Priority meanings: {Object.entries(CAP_PRIORITY_DEF).map(([k,v])=>`${k}: ${v}`).join("  ")}  Nothing new goes in without something coming out or its own plan to pay for upkeep; the one for one and operating impact fields are where that is recorded.
+      <b style={{color:"#3d2b1a"}}>The Asset Priority List is the asset inventory in priority order, Priority 0 first.</b>  The priority on each asset is the planner's.  Within a priority, the worst condition comes first.  Condition is 0 Critical, 1 Poor, 2 Fair, 3 Good.  A rating someone entered is used when there is one; otherwise the app estimates it from the asset's age and marks it with a ~.  Your manual rank pins anything to the top.  Ties break on the site's framework score, then cost.  Priority meanings: {Object.entries(CAP_PRIORITY_DEF).map(([k,v])=>`${k}: ${v}`).join("  ")}  Nothing new goes in without something coming out or its own plan to pay for upkeep; the one for one and operating impact fields are where that is recorded.
     </div>
     <div className="flex items-center gap-2 flex-wrap">
       {sel(mode,setMode,[["backlog","Backlog: past due or poor"],["risk","Critical or poor condition"],["01","Priority 0 and 1"],["5yr","Due within 5 years"],["unrated","Condition not rated"],["all","Everything"]])}
@@ -12517,26 +12535,35 @@ function CapHotList(P){
       <input type="number" value={draft.repl_cost} onChange={e=>setDraft(d=>({...d,repl_cost:e.target.value}))} placeholder="Replacement cost today" className="text-xs rounded px-2 py-1.5" style={capInput}/>
       <button disabled={!draft.name||!draft.location} onClick={async()=>{const iy=parseInt(draft.install_year)||null,ul=parseInt(draft.useful_life)||null;const c=draft.condition?parseInt(draft.condition):null;await addItem({item_type:draft.item_type,location:draft.location,facility:draft.facility||null,name:draft.name,priority:draft.priority,install_year:iy,useful_life:ul,repl_cost:parseFloat(draft.repl_cost)||null,repl_year:iy&&ul?iy+ul:null,condition:c,condition_date:c?new Date().toISOString().slice(0,10):null,condition_by:c?staffName:null});setAdding(false);setDraft(d=>({...d,name:"",repl_cost:"",condition:""}));}} className="text-xs font-bold px-3 py-1.5 rounded" style={{...capBtn(true),opacity:!draft.name||!draft.location?0.5:1}}>Add to inventory</button>
     </div>}
-    <div className="text-xs" style={{color:"#8A7A6A"}}>{rows.length} assets · {capMoneyK(total)} to replace at today's cost{opTotal?` · operating impact ${opTotal>0?"+":"-"}${capMoneyK(Math.abs(opTotal))}/yr`:""}</div>
     <div className="rounded overflow-hidden" style={capCard}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
-        <thead><tr style={capThead}><th style={capTd(true)}>#</th><th style={capTd()}>Condition</th><th style={capTd()}>Pri</th><th style={capTd()}>Asset</th><th style={capTd()}>Location</th><th style={capTd(true)}>By</th><th style={capTd(true)}>Late</th><th style={capTd(true)}>Cost today</th><th style={capTd()}>Status</th><th style={capTd()}>Fund FY</th></tr></thead>
+        <thead><tr style={capThead}><th style={capTd()}>CAP Plan</th><th style={capTd(true)}>Asset count</th><th style={capTd(true)}>Priority 0</th><th style={capTd(true)}>Priority 1</th><th style={capTd(true)}>Priority 2</th><th style={capTd(true)}>Priority 3</th><th style={capTd(true)}>Total replacement cost</th><th style={capTd(true)}>Total future replacement cost</th><th style={capTd(true)}>% of future cost</th></tr></thead>
+        <tbody>{[...planRows,planTot].map(r=><tr key={r.label} style={{borderTop:"1px solid rgba(92,70,43,0.08)",fontWeight:r.label==="Grand Total"?700:400}}><td style={capTd()}>{r.label}</td><td style={capTd(true)}>{r.n}</td>{r.p.map((v,k)=><td key={k} style={capTd(true)}>{v}</td>)}<td style={capTd(true)}>{capMoney(r.cost)}</td><td style={capTd(true)}>{capMoney(r.fut)}</td><td style={capTd(true)}>{planTot.fut>0?Math.round(r.fut/planTot.fut*100)+"%":"—"}</td></tr>)}</tbody>
+      </table>
+    </div>
+    <div className="text-xs" style={{color:"#8A7A6A"}}>{rows.length} assets · {capMoneyK(total)} to replace at today's cost · {capMoneyK(futTotal)} future replacement cost{opTotal?` · operating impact ${opTotal>0?"+":"-"}${capMoneyK(Math.abs(opTotal))}/yr`:""}</div>
+    <div className="rounded overflow-hidden" style={capCard}>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+        <thead><tr style={capThead}><th style={capTd(true)}>#</th><th style={capTd()}>Pri</th><th style={capTd()}>Asset</th><th style={capTd()}>Location</th><th style={capTd(true)}>Installed</th><th style={capTd(true)}>Useful life</th><th style={capTd(true)}>Life left</th><th style={capTd(true)}>Cost today</th><th style={capTd(true)}>Replace year</th><th style={capTd(true)}>Future cost</th><th style={capTd()}>Condition</th><th style={capTd()}>Status</th><th style={capTd()}>Fund FY</th></tr></thead>
         <tbody>{rows.map((it,i)=>{const pr=capPri(it.priority);const ey=capEffYear(it,thisYear);const late=ey?thisYear-ey:null;return (
           <React.Fragment key={it.id}>
           <tr style={{borderTop:"1px solid rgba(92,70,43,0.08)",background:editing===it.id?"#FBFAF7":undefined}}>
             <td style={capTd(true)}><input type="number" value={it.rank_override??""} placeholder={String(i+1)} onChange={e=>saveItem(it.id,{rank_override:e.target.value===""?null:parseInt(e.target.value)})} className="text-xs rounded px-1" style={{width:42,border:"1px solid rgba(92,70,43,0.2)",textAlign:"right",fontWeight:it.rank_override!=null?700:400}}/></td>
 
-            <td style={capTd()}><CapCondSelect it={it} save={saveItem} scale={cfg.condition_scale} thisYear={thisYear} staffName={staffName} compact/></td>
             <td style={capTd()}><select value={it.priority??""} onChange={e=>saveItem(it.id,{priority:e.target.value===""?null:parseInt(e.target.value)})} className="text-xs rounded px-1 py-0.5 font-bold" style={{background:pr.bg,color:pr.fg,border:"none"}}><option value="">—</option>{[0,1,2,3].map(p=><option key={p} value={p}>{p}</option>)}</select></td>
             <td style={capTd(false,{fontWeight:600,color:"#3d2b1a"})}><button onClick={()=>setEditing(editing===it.id?null:it.id)} style={{color:"#007A99",background:"none",border:"none",padding:0,cursor:"pointer",fontWeight:600,textAlign:"left"}}>{it.name}</button>{it.facility?<div className="text-xs font-normal" style={{color:"#A09080"}}>{it.facility}</div>:null}{it.one_for_one?<div className="text-xs font-normal" style={{color:"#6B5744"}}>↔ {it.one_for_one}</div>:null}</td>
             <td style={capTd(false,{color:"#6B5744"})}>{it.location}</td>
-            <td style={capTd(true)}>{ey||"—"}</td>
-            <td style={capTd(true,{color:late>0?"#E35205":undefined,fontWeight:late>0?700:400})}>{late===null?"—":late>0?`${late} yr`:"—"}</td>
+            <td style={capTd(true)}>{it.install_year||"—"}</td>
+            <td style={capTd(true)}>{it.useful_life||"—"}</td>
+            <td style={capTd(true,{color:lifeLeft(it)!==null&&lifeLeft(it)<0?"#E35205":undefined,fontWeight:lifeLeft(it)!==null&&lifeLeft(it)<0?700:400})}>{lifeLeft(it)===null?"—":Math.round(lifeLeft(it)*100)+"%"}</td>
             <td style={capTd(true)}>{capMoney(it.repl_cost)}</td>
+            <td style={capTd(true,{color:late>0?"#E35205":undefined})}>{it.repl_year||(ey?`${ey} est.`:"—")}</td>
+            <td style={capTd(true)}>{capMoney(Math.round(capPlannerFuture(it,thisYear,esc)))}</td>
+            <td style={capTd()}><CapCondSelect it={it} save={saveItem} scale={cfg.condition_scale} thisYear={thisYear} staffName={staffName} compact/></td>
             <td style={capTd()}><select value={it.status||"open"} onChange={e=>setStatus_(it,e.target.value)} className="text-xs rounded px-1 py-0.5" style={capInput}>{CAP_STATUS.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></td>
             <td style={capTd()}><select value={it.funding_fy||""} onChange={e=>saveItem(it.id,{funding_fy:e.target.value||null})} className="text-xs rounded px-1 py-0.5" style={capInput}><option value="">—</option>{fyOpts.map(f=><option key={f} value={f}>{f}</option>)}</select></td>
           </tr>
-          {editing===it.id&&<tr><td colSpan={10} style={{padding:"4px 8px 10px"}}><CapItemEditor it={it} save={saveItem} thisYear={thisYear} rules={rules} cfg={cfg} staffName={staffName} maintSites={maintSites} onClose={()=>setEditing(null)}/></td></tr>}
+          {editing===it.id&&<tr><td colSpan={12} style={{padding:"4px 8px 10px"}}><CapItemEditor it={it} save={saveItem} thisYear={thisYear} rules={rules} cfg={cfg} staffName={staffName} maintSites={maintSites} onClose={()=>setEditing(null)}/></td></tr>}
           </React.Fragment>);})}</tbody>
       </table>
     </div>
