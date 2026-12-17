@@ -3741,7 +3741,7 @@ function ProgramForm({initial,staffName,isManager,programs=[],onSave,onSaveAndSt
                       </div>);})()}
                     {capAssetFor(p.facility)?.kind==="park"&&(()=>{const pa=capParkPerAcre(p.facility);const pr=capParkRate(p.facility);return (
                       <div className="mt-1 text-xs rounded px-3 py-2" style={{background:"#F8F6F2",color:"#5C462B"}}>
-                        <div><b>Cost per acre:</b> {pa&&pa.perAcre?`$${Math.round(pa.perAcre).toLocaleString()} to replace what is in this park today, per acre${pa.avgPerAcre?`; $${Math.round(pa.avgPerAcre).toLocaleString()} on the planner's average of today's and future cost`:""}`:"not available yet for this park"}{pa&&pa.acres>0?` (${pa.acres} acres${pa.total>0?`, $${Math.round(pa.total).toLocaleString()} in total`:""}).`:"."}</div>
+                        <div><b>Cost per acre:</b> {pa&&pa.avgPerAcre?`$${Math.round(pa.avgPerAcre).toLocaleString()}, the planner's average cost per acre for this park`:"not available yet for this park"}{pa&&pa.acres>0?` (${pa.acres} acres${pa.total>0?`, $${Math.round(pa.total).toLocaleString()} in total`:""}).`:"."}</div>
                         <div style={{color:"#8A7A6A"}}>{pr?`Infrastructure charge: $${pr.rate.toFixed(2)} per hour (${pr.label.toLowerCase()}: $${Math.round(pr.perAcreYear).toLocaleString()} a year ÷ ${Math.round(pr.hrs).toLocaleString()} hours the park is open).`:"No infrastructure charge applies until this park has acreage and assets on the Capital tab."}</div>
                       </div>);})()}
                   </div>);})()}
@@ -11675,7 +11675,9 @@ function capRisk(it,thisYear){return 3-capCondFactor(it,thisYear);}
 function capEffYear(it,thisYear){const base=it.repl_year||((it.install_year&&it.useful_life)?it.install_year+it.useful_life:null);if(!capRated(it))return base;if(it.condition===0)return base?Math.min(base,thisYear):thisYear;if(it.condition===1)return base?Math.min(base,thisYear+1):thisYear+1;if(it.condition===2)return base?Math.min(base,thisYear+5):thisYear+5;return base;}
 function capStale(it,thisYear){if(!it.condition_date)return true;const y=parseInt(String(it.condition_date).slice(0,4));return thisYear-y>=3;}
 function capIsBacklog(it,thisYear){if(!capOpen(it)||!(parseFloat(it.repl_cost)>0))return false;const e=capEffYear(it,thisYear);return (e!==null&&e<=thisYear)||(capRated(it)&&it.condition<=1);}
-function capFuture(it,thisYear,esc){const c=parseFloat(it.repl_cost)||0;const e=capEffYear(it,thisYear);const n=Math.max(0,(e||thisYear)-thisYear);return c*Math.pow(1+(esc||0),n);}
+// Future cost follows the planner's sheet: today's cost grown by the escalation rate for each year between the
+// upcoming fiscal year and the replacement year.  A condition rating can move the year; with no rating it is her year.
+function capFuture(it,thisYear,esc){const c=parseFloat(it.repl_cost)||0;if(!capRated(it))return capPlannerFuture(it,thisYear,esc);const e=capEffYear(it,thisYear);if(e===null)return c;return c*Math.pow(1+(esc||0),Math.abs(e-(thisYear+1)));}
 // The planner's sheet: future cost = today's cost grown by the escalation rate for each year between the
 // upcoming fiscal year and the replacement year.  Her "average cost" per acre or square foot is the
 // midpoint of today's cost and that future cost.
@@ -11800,7 +11802,9 @@ function CapitalTab({db, staffName="", programs=[]}){
   const lastInvest=useMemo(()=>{const m={};history.forEach(h=>{const y=capFYtoYear(h.fy);[h.location,h.facility].forEach(k=>{if(k&&(m[k]===undefined||y>m[k]))m[k]=y;});});return m;},[history]);
   const scored=useMemo(()=>assets.map(a=>{const yrs=lastInvest[a.name]!==undefined?thisYear-lastInvest[a.name]:null;return {...a,_years_since:yrs,_score_invest:capInvestScore(yrs),_score_trend:capTrendScore(a)};}),[assets,lastInvest,thisYear]);
   const byName=useMemo(()=>Object.fromEntries(scored.map(a=>[a.name,a])),[scored]);
-  const parkScore=a=>a?capWeightedScore(a,a.kind==="facility"?cfg.cif_weights_facility:weights):null;
+  const sameW=(x,d)=>!x||Object.keys(d).every(k=>Math.abs((parseFloat(x[k])||0)-d[k])<0.0005);
+  // The planner's weighted score is the standard.  The app only recalculates when someone has changed the weights.
+  const parkScore=a=>{if(!a)return null;const fac=a.kind==="facility";const w=fac?cfg.cif_weights_facility:weights;const stored=parseFloat(a.score_weighted);if(!isNaN(stored)&&sameW(w,fac?CAP_DEFAULT_WEIGHTS_FAC:CAP_DEFAULT_WEIGHTS))return stored;return capWeightedScore(a,w);};
   const openItems=useMemo(()=>items.filter(capOpen),[items]);
   const backlogItems=useMemo(()=>openItems.filter(it=>capIsBacklog(it,thisYear)),[openItems,thisYear]);
   const totalAcres=useMemo(()=>parks.reduce((s,p)=>s+(parseFloat(p.acres)||0),0),[parks]);
@@ -12199,7 +12203,7 @@ function CapAssets(P){
     <div className="rounded overflow-hidden" style={capCard}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"13px"}}>
         <thead><tr style={capThead}>
-          {th("name","Name")}{kind==="park"?th("class","Class"):th("built","Built")}{kind==="park"?th("acres","Acres",true):th("sqft","Sq ft",true)}{kind==="park"&&th("visits","Visits 2025",true)}{th("ada","ADA open",true)}{th("score","Score",true)}{th("pci","Cond. index",true)}{th("risk","Worst asset",true)}{th("due","Backlog",true)}{th("cost","Replace value",true)}{th("unit",kind==="park"?"Per acre today":"Per sq ft today",true)}{th("avg",kind==="park"?"Avg per acre":"Avg per sq ft",true)}
+          {th("name","Name")}{kind==="park"?th("class","Class"):th("built","Built")}{kind==="park"?th("acres","Acres",true):th("sqft","Sq ft",true)}{kind==="park"&&th("visits","Visits 2025",true)}{th("ada","ADA open",true)}{th("score","Score",true)}{th("pci","Cond. index",true)}{th("risk","Worst asset",true)}{th("due","Backlog",true)}{th("cost","Replace value",true)}{th("avg",kind==="park"?"Avg cost per acre":"Avg cost per sq ft",true)}
         </tr></thead>
         <tbody>
           {sorted.map(a=>{const s=score(a);const pc=pciFor(a);const pb=capPciBand(pc);const rk=riskFor(a);return (
@@ -12214,7 +12218,6 @@ function CapAssets(P){
               <td style={capTd(true,{color:rk===null?"#A09080":capRiskColor(rk),fontWeight:700})}>{rk===null?"—":CAP_COND_LABEL[3-rk]}</td>
               <td style={capTd(true,{color:dueFor(a)>0?"#E35205":undefined,fontWeight:dueFor(a)>0?700:400})}>{dueFor(a)||"—"}</td>
               <td style={capTd(true)}>{capMoneyK(costFor(a))}</td>
-              <td style={capTd(true)}>{unitFor(a)===null?"—":kind==="park"?capMoneyK(unitFor(a)):`$${unitFor(a).toFixed(0)}`}</td>
               <td style={capTd(true)} title="The planner's figure: the midpoint of today's replacement cost and the future replacement cost">{avgFor(a)===null?"—":kind==="park"?capMoneyK(avgFor(a)):`$${avgFor(a).toFixed(0)}`}</td>
             </tr>);})}
         </tbody>
@@ -12276,7 +12279,10 @@ function CapAssetDetail(P){
   const myAda=ada.find(r=>r.location===a.name);
   const myAssess=assessment.filter(r=>r.facility===a.name);
   const myFac=facilities.filter(f=>f.park===a.name);
-  const s=capWeightedScore(sa,W,CATS);
+  // The planner's weighted score is the standard; recalculate only when the weights have been changed
+  const defW=a.kind==="facility"?CAP_DEFAULT_WEIGHTS_FAC:CAP_DEFAULT_WEIGHTS;
+  const wSame=Object.keys(defW).every(k=>Math.abs((parseFloat(W[k])||0)-defW[k])<0.0005);
+  const s=(wSame&&sa.score_weighted!=null&&!isNaN(parseFloat(sa.score_weighted)))?parseFloat(sa.score_weighted):capWeightedScore(sa,W,CATS);
   const pc=pciFor(a), pb=capPciBand(pc);
   const amen=a.amenities&&typeof a.amenities==="object"?Object.entries(a.amenities):[];
   const fact=(l,v)=>v===null||v===undefined||v===""?null:<div key={l}><div className="text-xs uppercase font-bold" style={{color:"#A09080"}}>{l}</div><div className="text-sm" style={{color:"#3d2b1a"}}>{v}</div></div>;
@@ -12309,8 +12315,8 @@ function CapAssetDetail(P){
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 mt-4 sm:grid-cols-4">
-        {a.kind==="park"?[fact("Acres",capNum(a.acres)),fact("Trail / path",a.trail_lf?`${capNum(a.trail_lf)} lf`:null),fact("Amenities",a.amenity_count),fact("County",a.county),fact("Population served",a.service_pop?.toLocaleString()),fact("Visits 2025",a.visits_2025?.toLocaleString()),fact("Visits 2024",a.visits_2024?.toLocaleString()),fact("Visits 2023",a.visits_2023?.toLocaleString()),fact("Playground visits 2024",a.pg_visits_2024?.toLocaleString()),fact("Owned",a.owned),fact("Bathrooms",a.bathrooms),fact("Parking",a.parking),fact("School adjacent",a.school_adjacent),fact("OSLAD",a.oslad),fact("Future OSLAD",a.oslad_future),fact("Playground installed",a.playground_installed),fact("Major road",a.major_road),fact("Replace value per acre",parseFloat(a.acres)>0&&cost>0?capMoneyK(cost/parseFloat(a.acres)):null)]
-          :[fact("Square feet",capNum(a.sqft)),fact("Year built",a.year_built),fact("Purchased",a.year_purchased),fact("Last renovated",a.last_renovated),fact("County",a.county),fact("Staffed full time",a.staffed_full_time?"Yes":"No"),fact("Seasonal",a.seasonal?"Yes":"No"),fact("Visits 2025",a.visits_2025?.toLocaleString()),fact("Replace value per sq ft",parseFloat(a.sqft)>0&&cost>0?`$${(cost/parseFloat(a.sqft)).toFixed(0)}`:null)]}
+        {a.kind==="park"?[fact("Acres",capNum(a.acres)),fact("Trail / path",a.trail_lf?`${capNum(a.trail_lf)} lf`:null),fact("Amenities",a.amenity_count),fact("County",a.county),fact("Population served",a.service_pop?.toLocaleString()),fact("Visits 2025",a.visits_2025?.toLocaleString()),fact("Visits 2024",a.visits_2024?.toLocaleString()),fact("Visits 2023",a.visits_2023?.toLocaleString()),fact("Playground visits 2024",a.pg_visits_2024?.toLocaleString()),fact("Owned",a.owned),fact("Bathrooms",a.bathrooms),fact("Parking",a.parking),fact("School adjacent",a.school_adjacent),fact("OSLAD",a.oslad),fact("Future OSLAD",a.oslad_future),fact("Playground installed",a.playground_installed),fact("Major road",a.major_road),fact("Avg cost per acre",(()=>{const d=parseFloat(a.acres);const v=capPlannerAvg(openIt,thisYear,parseFloat(_capCfg.escalation)>=0?parseFloat(_capCfg.escalation):0.05);return d>0&&v>0?`$${Math.round(v/d).toLocaleString()}`:null;})())]
+          :[fact("Square feet",capNum(a.sqft)),fact("Year built",a.year_built),fact("Purchased",a.year_purchased),fact("Last renovated",a.last_renovated),fact("County",a.county),fact("Staffed full time",a.staffed_full_time?"Yes":"No"),fact("Seasonal",a.seasonal?"Yes":"No"),fact("Visits 2025",a.visits_2025?.toLocaleString()),fact("Avg cost per sq ft",(()=>{const d=parseFloat(a.sqft);const v=capPlannerAvg(openIt,thisYear,parseFloat(_capCfg.escalation)>=0?parseFloat(_capCfg.escalation):0.05);return d>0&&v>0?`$${(v/d).toFixed(2)}`:null;})())]}
       </div>
       {a.comments&&<div className="text-xs mt-3 italic" style={{color:"#6B5744"}}>{a.comments}</div>}
       {amen.length>0&&<div className="mt-3 flex gap-1 flex-wrap">{amen.map(([k,v])=><span key={k} className="text-xs px-2 py-0.5 rounded" style={{background:"#F3EFE8",color:"#5C462B"}}>{k}{v!==1?` × ${v}`:""}</span>)}</div>}
